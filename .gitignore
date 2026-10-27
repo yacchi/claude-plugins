@@ -27,3 +27,6 @@ node_modules/
 *.temp
 # orchestra: types the Claude Code engine generates once a mod loads
 plugins/*/.claude-plugin/types/
+
+# Local working notes (handoffs, TODOs, investigations): never committed
+.memo/
