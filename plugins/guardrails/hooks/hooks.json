@@ -1,0 +1,6 @@
+{
+  "description": "guardrails' one hooks module (guardrails.ts; listeners in core/wiring.ts, entry points in core/runtime.ts and core/stop.ts). It acts on the main loop of interactive sessions whose cwd is outside orchestra's state dir, the calls of Code Mode scripts included: prompt.submit opens a human turn on a person's prompt; tool.call records every call and denies a review spawn past the fourth round or a wait that has polled too long; turn.complete runs the completion-report gate and permission recall -- code first, then at most one Haiku judgement ($.model.complete on the session's own subscription sign-in, never an API key) -- and re-prompts the model at most once per rule per human turn; a one-minute timer re-prompts once when the main loop idles while every running subagent has made no progress for 20 minutes. [guardrails:<rule-id>: <reason>] in the reply (turn-end rules) or in the call's description, prompt or command (tool rules) is honored once per rule per human turn. Every outcome is appended to ~/.local/state/claude-guardrails/fires/<session>.jsonl, which /guardrails:measure reads together with the transcripts. No listener changes a tool call's input, no rule has a switch, and every listener fails open.",
+  "modules": [
+    "./guardrails.ts"
+  ]
+}
