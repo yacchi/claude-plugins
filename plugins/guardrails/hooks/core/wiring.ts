@@ -3,6 +3,7 @@
 // the engine follows `$` only into those.
 import type { EngineInterface, On, Timer } from 'claude-code'
 import type { Io, SessionFacts } from './io.ts'
+import { onLearnTick } from './cycle.ts'
 import { inScope, isHumanPrompt } from './context.ts'
 import { onAgentResult, onPrompt, onToolCall, onToolResult, onTurnStart } from './runtime.ts'
 import { onIdle, onStop, onTurnEnd } from './stop.ts'
@@ -15,7 +16,7 @@ const MEASURE_TIMEOUT_MS = 600_000
 const facts = new Map<string, Promise<SessionFacts | undefined>>()
 const timers = new Map<string, Timer>()
 
-function ioOf($: EngineInterface): Io {
+export function ioOf($: EngineInterface): Io {
     return {
         env: (name) => {
             switch (name) {
@@ -27,11 +28,16 @@ function ioOf($: EngineInterface): Io {
         },
         read: (path) => $.fs.read(path),
         write: (path, text) => $.fs.write(path, text),
-        run: (argv, timeoutMs) => $.process.run(argv, { timeoutMs }),
+        run: async (argv, timeoutMs, stdin) => {
+            const r = await $.process.run(argv, stdin === undefined ? { timeoutMs } : { timeoutMs, stdin })
+
+            return { exitCode: r.exitCode, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+        },
         now: () => $.clock.now(),
         complete: (req) => $.model.complete(req),
         subscription: async () => ((await $.session.usage()).rateLimits ?? []).length > 0,
         messages: () => $.session.messages(),
+        pluginRoot: $.plugin.root,
     }
 }
 
@@ -91,10 +97,13 @@ function startIdle($: EngineInterface, s: SessionFacts): void {
 }
 
 async function idleTick($: EngineInterface, s: SessionFacts): Promise<void> {
+    const io = ioOf($)
+    // Not awaited: a learning run can take minutes and must never delay or drop the stall check.
+    void onLearnTick(io, RULES, s).catch(() => undefined)
     const running = (await $.agent.list())
         .filter(a => a.status === 'running')
         .map(a => ({ agentId: a.id, type: a.type ?? '' }))
-    submit($, await onIdle(ioOf($), RULES, s, running))
+    submit($, await onIdle(io, RULES, s, running))
 }
 
 async function measure($: EngineInterface, args: string): Promise<{ text: string }> {

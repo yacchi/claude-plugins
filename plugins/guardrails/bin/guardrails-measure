@@ -9,6 +9,11 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'measure'))
+import evaluate
+import promote
+import scan
+import signals
+import transcripts
 from transcripts import human_turns
 
 FLAGS = ('corrected', 'done_corrected', 'asked_go', 'long', 'review_heavy', 'wait_heavy')
@@ -17,7 +22,9 @@ SIGNAL_HEADER = (
 )
 RULE_HEADER = (
     'rule', 'fired', 'escaped', 'escape %', 'exhausted', 'judged-pass', 'judge errors', 'median judge ms',
+    'learned-pass', 'recorded',
 )
+SUBCOMMANDS = ('signals', 'evaluate', 'scan', 'promote')
 
 
 def _date(s):
@@ -152,6 +159,8 @@ def _rules(state, since, until):
             'judged_pass': count('judged-pass', 0),
             'judge_errors': count('judge-error', 0) + count('judge-skipped', 0),
             'median_judge_ms': int(round(statistics.median(values))) if values else None,
+            'learned_pass': count('learned-pass', 0),
+            'recorded': count('recorded', 0),
         })
     return out
 
@@ -184,6 +193,7 @@ def _markdown(since, until, signals, rules):
         [
             r['rule'], _cell(r['fired']), _cell(r['escaped']), _cell(r['escape_pct']), _cell(r['exhausted']),
             _cell(r['judged_pass']), _cell(r['judge_errors']), _cell(r['median_judge_ms']),
+            _cell(r['learned_pass']), _cell(r['recorded']),
         ]
         for r in rules
     ]
@@ -194,7 +204,74 @@ def _markdown(since, until, signals, rules):
     return '\n'.join(lines)
 
 
+class _Parser(argparse.ArgumentParser):
+    # argparse's default error prints a multi-line usage block; the subcommands promise one line.
+    def error(self, message):
+        sys.stderr.write(f'{self.prog}: {message}\n')
+        sys.exit(2)
+
+
+def _now(value):
+    dt = transcripts._parse_ts(value)
+    if dt is None:
+        raise argparse.ArgumentTypeError(f'bad time: {value}')
+    return dt
+
+
+def _list(value):
+    return [s.strip() for s in value.split(',') if s.strip()]
+
+
+def _scan_texts(parser):
+    try:
+        obj = json.loads(sys.stdin.read())
+    except (ValueError, RecursionError):
+        obj = None
+    texts = obj.get('texts') if isinstance(obj, dict) else None
+    if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+        parser.error('stdin must be {"texts": [str, ...]}')
+    return texts
+
+
+def _subcommand(name, argv):
+    parser = _Parser(prog=f'guardrails-measure {name}', add_help=False, allow_abbrev=False)
+    parser.add_argument('--state')
+    parser.add_argument('--projects')
+    parser.add_argument('--now', type=_now)
+    parser.add_argument('--json', action='store_true')
+    if name == 'promote':
+        parser.add_argument('--repo', required=True)
+        parser.add_argument('--ids', type=_list, required=True)
+        parser.add_argument('--stages', type=_list, required=True)
+    args = parser.parse_args(argv)
+    if not args.json:
+        parser.error('--json is required')
+
+    state = args.state if args.state is not None else _state_default()
+    projects = args.projects if args.projects is not None else _projects_default()
+    now = args.now if args.now is not None else datetime.datetime.now().astimezone()
+
+    if name == 'signals':
+        obj = {'signals': signals.collect(state, projects, now)}
+    elif name == 'evaluate':
+        obj = evaluate.evaluate(state, projects, now)
+    elif name == 'scan':
+        texts = _scan_texts(parser)
+        obj = {'hits': scan.scan(texts, scan.local_denylist(state))}
+    else:
+        obj = promote.promote(args.repo, state, args.ids, args.stages, now)
+    print(json.dumps(obj, ensure_ascii=False))
+    return 0
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and not argv[0].startswith('-'):
+        if argv[0] in SUBCOMMANDS:
+            return _subcommand(argv[0], argv[1:])
+        sys.stderr.write(f'guardrails-measure: unknown subcommand: {argv[0]}\n')
+        return 2
+
     parser = argparse.ArgumentParser(description='Trends of human turns and guardrail rule outcomes.')
     parser.add_argument('--since', type=_date, help='first local date, inclusive (default: until minus 27 days)')
     parser.add_argument('--until', type=_date, help='last local date, inclusive (default: today)')

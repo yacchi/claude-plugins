@@ -2,6 +2,8 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Judge, JudgeRequest, JudgeResult } from './judge.ts'
 import type { TurnState, TurnView } from './ledger.ts'
 import { evaluate, type EngineDeps } from './engine.ts'
+import { codeView, EMPTY_LAYER, snapshotOf } from './learned.ts'
+import type { Layer, LearnedEntry } from './learned.ts'
 import type { Evidence, Point, Rule, RuleContext } from './types.ts'
 
 // The engine is pure: literal rules, a fresh TurnState per test and a fake judge. Pinned: which rules a point
@@ -335,5 +337,181 @@ describe('robustness', () => {
         expect([...old.blocked]).toEqual(['A'])
         expect(next.blocked.size).toBe(0)
         expect(next.escaped.size).toBe(0)
+    })
+})
+
+// The learned layer: a rule sees its own entries through ctx.learned; a finding it changes is recorded with the
+// entry ids behind it. Candidate rules record and never block; learned-pass slots never block either.
+describe('learned layer', () => {
+    const learnedOf = (entry: Omit<LearnedEntry, 'reason' | 'appliedMs'>): LearnedEntry => ({ reason: 'r', appliedMs: 1, ...entry })
+    const layerOf = (entries: readonly LearnedEntry[], stages: Layer['stages'] = {}): Layer => ({ version: 1, entries, stages })
+
+    const thresholdRule: Rule = {
+        id: 'r-t',
+        point: 'stop',
+        action: 'block',
+        learn: { about: 'a', thresholds: { replies: { base: 3, min: 1, max: 9, direction: 'suppress' } } },
+        detect: ctx => (ctx.replyIndex ?? 0) >= (ctx.learned ?? codeView()).threshold('replies', 3)
+            ? { kind: 'fire', message: 'Too many replies.' }
+            : undefined,
+    }
+    const thresholdEntry = learnedOf({ id: 't1', rule: 'r-t', kind: 'threshold', facet: 'replies', value: 2 })
+
+    test('a learned threshold that alone makes the finding is recorded with its id and blocks', async () => {
+        const snapshot = snapshotOf(layerOf([thresholdEntry]), EMPTY_LAYER)
+        const verdict = await evaluate([thresholdRule], ctxOf('stop', { finalText: 'done', replyIndex: 2 }), freshState(), depsOf(quietJudge().judge, { snapshot }))
+
+        expect(verdict.block).toBe('[guardrails] (r-t) Too many replies. If this does not apply, finish with [guardrails:r-t: <reason>] in your reply.')
+        expect(verdict.records).toEqual([{ rule: 'r-t', point: 'stop', outcome: 'blocked', detail: 'Too many replies.', learned: ['t1'] }])
+    })
+
+    test('a finding the code makes too is recorded without learned ids', async () => {
+        const snapshot = snapshotOf(layerOf([thresholdEntry]), EMPTY_LAYER)
+        const verdict = await evaluate([thresholdRule], ctxOf('stop', { finalText: 'done', replyIndex: 3 }), freshState(), depsOf(quietJudge().judge, { snapshot }))
+
+        expect(verdict.records).toEqual([{ rule: 'r-t', point: 'stop', outcome: 'blocked', detail: 'Too many replies.' }])
+    })
+
+    test('a learned threshold that removes a code finding is a learned-pass with its id, and does not block', async () => {
+        const strip: Rule = {
+            id: 'r-s',
+            point: 'stop',
+            action: 'block',
+            learn: { about: 'a', facets: { negation: { direction: 'suppress', about: 'a' } } },
+            detect: ctx => /\bdone\b/i.test((ctx.learned ?? codeView()).strip('negation', ctx.finalText ?? '')) ? { kind: 'fire', message: 'Not finished.' } : undefined,
+        }
+        const snapshot = snapshotOf(layerOf([learnedOf({ id: 'v1', rule: 'r-s', kind: 'vocab', facet: 'negation', pattern: 'not done' })]), EMPTY_LAYER)
+        const state = freshState()
+        const verdict = await evaluate([strip], ctxOf('stop', { finalText: 'not done yet' }), state, depsOf(quietJudge().judge, { snapshot }))
+
+        expect(verdict.block).toBeUndefined()
+        expect(verdict.records).toEqual([{ rule: 'r-s', point: 'stop', outcome: 'learned-pass', detail: 'v1', learned: ['v1'] }])
+        expect(state.blocked.size).toBe(0)
+    })
+
+    test('a learned exception that matches the subject exempts the finding', async () => {
+        const rule: Rule = { id: 'r-x', point: 'stop', action: 'block', learn: { about: 'a', exceptions: true }, detect: () => ({ kind: 'fire', message: 'No test ran.' }) }
+        const snapshot = snapshotOf(layerOf([learnedOf({ id: 'x1', rule: 'r-x', kind: 'exception', pattern: 'covered by ci' })]), EMPTY_LAYER)
+        const verdict = await evaluate([rule], ctxOf('stop', { finalText: 'Covered by CI' }), freshState(), depsOf(quietJudge().judge, { snapshot }))
+
+        expect(verdict.block).toBeUndefined()
+        expect(verdict.records).toEqual([{ rule: 'r-x', point: 'stop', outcome: 'learned-pass', detail: 'x1', learned: ['x1'] }])
+    })
+
+    test('with no learned change in use, the learned-pass lists every entry of the rule', async () => {
+        let calls = 0
+        const rule: Rule = {
+            id: 'r-e',
+            point: 'stop',
+            action: 'block',
+            learn: { about: 'a', exceptions: true, examples: true },
+            detect: () => {
+                calls++
+
+                return calls === 1 ? undefined : { kind: 'fire', message: 'Only the code sees this.' }
+            },
+        }
+        const snapshot = snapshotOf(layerOf([
+            learnedOf({ id: 'e1', rule: 'r-e', kind: 'exception', pattern: 'zzz' }),
+            learnedOf({ id: 'e2', rule: 'r-e', kind: 'example', example: { text: 'x', fire: true } }),
+        ]), EMPTY_LAYER)
+        const verdict = await evaluate([rule], ctxOf('stop', { finalText: 'x' }), freshState(), depsOf(quietJudge().judge, { snapshot }))
+
+        expect(verdict.records).toEqual([{ rule: 'r-e', point: 'stop', outcome: 'learned-pass', detail: 'e1,e2', learned: ['e1', 'e2'] }])
+    })
+
+    test('base detect runs only for a rule that has learned entries', async () => {
+        const counts: Record<string, number> = { 'r-with': 0, 'r-without': 0 }
+        const counted = (id: string): Rule => ({
+            id,
+            point: 'stop',
+            action: 'block',
+            learn: { about: 'a', exceptions: true },
+            detect: () => {
+                counts[id]++
+
+                return undefined
+            },
+        })
+        const snapshot = snapshotOf(layerOf([learnedOf({ id: 'x9', rule: 'r-with', kind: 'exception', pattern: 'zzz' })]), EMPTY_LAYER)
+        await evaluate([counted('r-with'), counted('r-without')], ctxOf('stop', { finalText: 'x' }), freshState(), depsOf(quietJudge().judge, { snapshot }))
+
+        expect(counts).toEqual({ 'r-with': 2, 'r-without': 1 })
+    })
+
+    test('a candidate records its finding, never blocks, and is recorded again on a later stop of the turn', async () => {
+        const rule: Rule = { id: 'r-c', point: 'stop', action: 'block', managed: true, detect: () => ({ kind: 'fire', message: 'Candidate.' }) }
+        const state = freshState()
+        const deps = depsOf(quietJudge().judge)
+
+        const first = await evaluate([rule], ctxOf('stop', { finalText: 'done' }), state, deps)
+        const second = await evaluate([rule], ctxOf('stop', { finalText: 'done' }), state, deps)
+
+        expect(first.block).toBeUndefined()
+        expect(first.records).toEqual([{ rule: 'r-c', point: 'stop', outcome: 'recorded', detail: 'Candidate.' }])
+        expect(second.records).toEqual([{ rule: 'r-c', point: 'stop', outcome: 'recorded', detail: 'Candidate.' }])
+        expect(state.blocked.size).toBe(0)
+    })
+
+    test('a candidate escape marker is ignored: the rule stays recorded and is not escaped', async () => {
+        const rule: Rule = { id: 'r-c', point: 'stop', action: 'block', managed: true, detect: () => ({ kind: 'fire', message: 'Candidate.' }) }
+        const state = freshState()
+        const verdict = await evaluate([rule], ctxOf('stop', { finalText: 'ok [guardrails:r-c: fine]' }), state, depsOf(quietJudge().judge))
+
+        expect(verdict.records).toEqual([{ rule: 'r-c', point: 'stop', outcome: 'recorded', detail: 'Candidate.' }])
+        expect(state.escaped.size).toBe(0)
+    })
+
+    test('a blocking stage makes a managed rule block as a shipped one does', async () => {
+        const rule: Rule = { id: 'r-c', point: 'stop', action: 'block', managed: true, detect: () => ({ kind: 'fire', message: 'Blocking.' }) }
+        const snapshot = snapshotOf(layerOf([], { 'r-c': 'blocking' }), EMPTY_LAYER)
+        const verdict = await evaluate([rule], ctxOf('stop', { finalText: 'done' }), freshState(), depsOf(quietJudge().judge, { snapshot }))
+
+        expect(verdict.block).toBe('[guardrails] (r-c) Blocking. If this does not apply, finish with [guardrails:r-c: <reason>] in your reply.')
+        expect(verdict.records).toEqual([{ rule: 'r-c', point: 'stop', outcome: 'blocked', detail: 'Blocking.' }])
+    })
+
+    test('a candidate ask is recorded without a judge call', async () => {
+        const judge = quietJudge()
+        const rule: Rule = { ...askRule('r-a', []), managed: true }
+        const verdict = await evaluate([rule], ctxOf('stop', { finalText: 'done' }), freshState(), depsOf(judge.judge))
+
+        expect(judge.calls).toHaveLength(0)
+        expect(verdict.records).toEqual([{ rule: 'r-a', point: 'stop', outcome: 'recorded', detail: 'message r-a' }])
+    })
+
+    test('learned examples join the judge question but not the model-facing block text', async () => {
+        const judge = quietJudge(async () => ({ kind: 'answered', answers: { ex: { fire: true, reason: 'why' } }, ms: 3 }))
+        const rule: Rule = { ...askRule('ex', []), learn: { about: 'a', examples: true } }
+        const snapshot = snapshotOf(layerOf([learnedOf({ id: 'ex1', rule: 'ex', kind: 'example', example: { text: 'all tests pass', fire: true } })]), EMPTY_LAYER)
+        const verdict = await evaluate([rule], ctxOf('stop', { finalText: 'done' }), freshState(), depsOf(judge.judge, { snapshot }))
+
+        expect(judge.calls[0].items).toEqual([{ ruleId: 'ex', question: 'question ex Examples that should fire: "all tests pass".' }])
+        expect(verdict.block).toContain('message ex (why)')
+        expect(verdict.block).not.toContain('Examples')
+    })
+
+    test('an idle learned-pass is recorded once per rule per turn', async () => {
+        const rule: Rule = {
+            id: 'i-t',
+            point: 'idle',
+            action: 'block',
+            learn: { about: 'a', thresholds: { idleMinutes: { base: 5, min: 1, max: 30, direction: 'suppress' } } },
+            detect: ctx => (ctx.nowMs - (ctx.idleSinceMs ?? 0)) >= (ctx.learned ?? codeView()).threshold('idleMinutes', 5) * 60000
+                ? { kind: 'fire', message: 'Idle.' }
+                : undefined,
+        }
+        const snapshot = snapshotOf(layerOf([learnedOf({ id: 'it1', rule: 'i-t', kind: 'threshold', facet: 'idleMinutes', value: 10 })]), EMPTY_LAYER)
+        const deps = depsOf(quietJudge().judge, { snapshot })
+        const state = freshState()
+        const idle = ctxOf('idle', { nowMs: 360000, idleSinceMs: 0 })
+
+        const first = await evaluate([rule], idle, state, deps)
+        const second = await evaluate([rule], idle, state, deps)
+        const fresh = await evaluate([rule], idle, freshState(), deps)
+
+        expect(first.records).toEqual([{ rule: 'i-t', point: 'idle', outcome: 'learned-pass', detail: 'it1', learned: ['it1'] }])
+        expect(second.records).toEqual([])
+        expect(fresh.records).toEqual([{ rule: 'i-t', point: 'idle', outcome: 'learned-pass', detail: 'it1', learned: ['it1'] }])
     })
 })

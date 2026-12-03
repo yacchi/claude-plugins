@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { ioOf } from './wiring.ts'
 
 type Host = {
     id: string,
@@ -11,6 +12,8 @@ type Host = {
     judge?: string,
     run?: { exitCode: number, stdout: string, stderr: string } | 'deny',
     tool?: (e: any) => unknown,
+    now?: number,
+    py?: Record<string, unknown>,
 }
 
 // The bottom stands for the engine: every `$` stand-in answers `{ value }` or `{ deny }`, and what guardrails
@@ -21,10 +24,11 @@ const host = (on: On, o: Host) => {
     const tools: any[] = []
     const runs: any[] = []
     const registered: any[] = []
+    const models: string[] = []
     const counts = { cwd: 0, agents: 0, model: 0 }
 
     mock.env(on, o.env ?? { HOME: '/h' })
-    const clock = mock.clock(on, { now: 1_000_000 })
+    const clock = mock.clock(on, { now: o.now ?? 1_000_000 })
     on('session.id', () => ({ value: o.id }))
     on('session.cwd', () => {
         counts.cwd++
@@ -40,8 +44,9 @@ const host = (on: On, o: Host) => {
 
         return { value: o.agents ?? [] } as never
     })
-    on('model.complete', () => {
+    on('model.complete', (_$, e: any) => {
         counts.model++
+        models.push(e.model)
 
         return { value: { isAnswered: true, text: o.judge ?? '{}' } } as never
     })
@@ -49,6 +54,9 @@ const host = (on: On, o: Host) => {
         runs.push({ argv: [...e.argv], init: e.init ?? { timeoutMs: e.timeoutMs } })
         if (o.run === 'deny') {
             return { deny: 'spawn python3 ENOENT' }
+        }
+        if (o.py && Object.prototype.hasOwnProperty.call(o.py, e.argv[2])) {
+            return { value: { isStdoutTruncated: false, isStderrTruncated: false, exitCode: 0, stdout: JSON.stringify(o.py[e.argv[2]]), stderr: '' } } as never
         }
 
         return { value: { isStdoutTruncated: false, isStderrTruncated: false, ...(o.run ?? { exitCode: 0, stdout: '# guardrails trends', stderr: '' }) } } as never
@@ -81,7 +89,7 @@ const host = (on: On, o: Host) => {
 
     const pluginPrompts = () => prompts.filter(p => p.origin?.kind === 'plugin')
 
-    return { files, prompts, tools, runs, registered, counts, clock, pluginPrompts }
+    return { files, prompts, tools, runs, registered, counts, models, clock, pluginPrompts }
 }
 
 const person = ($: any, text: string): Promise<any> => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
@@ -111,6 +119,19 @@ const asFired = (seen: any): Record<string, unknown> => {
 
     return rest
 }
+
+const EXCERPT = { prompt: 'fix src/app.ts', reply: 'Fixed it.', calls: 'Edit src/app.ts', guard: 'completion', reason: '', next: 'that is not right' }
+const SIGNALS = [
+    { id: 'sig-1', kind: 'pushback', rule: 'completion', ts: '2026-11-01T00:00:00Z', session: 'session-1', weight: 2, excerpt: EXCERPT },
+    { id: 'sig-2', kind: 'escape', rule: 'completion', ts: '2026-11-01T00:01:00Z', session: 'session-1', weight: 1, excerpt: { ...EXCERPT, reason: 'the check ran in CI' } },
+]
+const PY = {
+    evaluate: { rollback: [], stages: [], promotable: [], promotable_stages: [] },
+    signals: { signals: SIGNALS },
+    scan: { hits: [] },
+}
+const LIMITS = [{ kind: 'five_hour', percentUsed: 10 }]
+const sub = (runs: any[]) => runs.map(r => r.argv[2])
 
 describe('tool and prompt points', () => {
     test('review rounds are capped per human turn; a plugin prompt opens no turn and edits pass unchanged', async ($, on) => {
@@ -193,6 +214,19 @@ describe('stop point', () => {
         expect(log).toContain('"outcome":"blocked"')
     })
 
+    test('an unchecked negative claim is recorded by the candidate rule and submits no prompt', async ($, on) => {
+        const id = 'w-candidate'
+        const { files, counts, clock, pluginPrompts } = host(on, { id, rateLimits: LIMITS })
+        await person($, 'look for the helper')
+        await end($, 'The helper is not implemented anywhere in src.')
+        await clock.advance(10)
+        const log = files.get(`/h/.local/state/claude-guardrails/fires/${id}.jsonl`) ?? ''
+        expect(log).toContain('"rule":"assertion-evidence"')
+        expect(log).toContain('"outcome":"recorded"')
+        expect(pluginPrompts().length).toBe(0)
+        expect(counts.model).toBe(0)
+    })
+
     test('a check that ran after the edit lets the claim pass without a model call', async ($, on) => {
         const { counts, clock, pluginPrompts } = host(on, { id: 'w-gate-ok', ...GATE })
         await person($, 'fix the bug')
@@ -216,6 +250,38 @@ describe('stop point', () => {
             expect(counts.model).toBe(0)
             expect(pluginPrompts().length).toBe(0)
         })
+    })
+})
+
+describe('learning cycle', () => {
+    test('a subscription session idle 6 minutes runs evaluate and signals and one sonnet call', async ($, on) => {
+        const { runs, models, clock } = host(on, { id: 'w-learn', rateLimits: LIMITS, now: 100_000_000, py: PY })
+        await person($, 'go')
+        await end($, 'Started the agents.')
+        await advance(clock, 4)
+        expect(sub(runs).includes('evaluate')).toBe(false)
+        await advance(clock, 2)
+        expect(sub(runs).slice(0, 2)).toEqual(['evaluate', 'signals'])
+        const evaluate = runs[0]
+        expect(evaluate.argv[0]).toBe('python3')
+        expect(evaluate.argv[1].endsWith('/bin/guardrails-measure')).toBe(true)
+        expect(evaluate.argv.slice(3, 5)).toEqual(['--json', '--state'])
+        expect(evaluate.init).toEqual({ timeoutMs: 300000 })
+        expect(models).toEqual(['sonnet'])
+        await advance(clock, 10)
+        expect(sub(runs).filter(s => s === 'evaluate').length).toBe(1)
+        expect(models).toEqual(['sonnet'])
+    })
+
+    test('no learning run without rate limits', async ($, on) => {
+        const { runs, models, files, counts, clock } = host(on, { id: 'w-learn-off', now: 100_000_000, py: PY })
+        await person($, 'go')
+        await end($, 'Started the agents.')
+        await advance(clock, 10)
+        expect(runs.length).toBe(0)
+        expect(models.length).toBe(0)
+        expect([...files.keys()].some(k => k.includes('/learned/'))).toBe(false)
+        expect(counts.agents).toBe(10)
     })
 })
 
@@ -243,6 +309,18 @@ describe('idle point', () => {
         const seen = counts.agents
         await clock.advance(180_000)
         expect(counts.agents).toBe(seen)
+    })
+
+    test('a learning run never drops the stall re-prompt', async ($, on) => {
+        const { runs, clock, pluginPrompts } = host(on, { id: 'w-idle-learn', agents: AGENTS, rateLimits: LIMITS, now: 100_000_000, py: PY })
+        await person($, 'go')
+        await end($, 'Started the agents.')
+        await end($, 'Started the agents.')
+        await clock.advance(60_000)
+        await advance(clock, 20)
+        expect(pluginPrompts().length).toBe(1)
+        expect(pluginPrompts()[0].text).toMatch(STALL)
+        expect(sub(runs).filter(s => s === 'evaluate').length).toBe(1)
     })
 
     test('a subagent result is progress that restarts the stall clock', async ($, on) => {
@@ -285,6 +363,27 @@ describe('out of scope', () => {
             expect(files.size).toBe(0)
             expect(pluginPrompts().length).toBe(0)
         })
+    })
+})
+
+describe('ioOf', () => {
+    test('run passes stdin only when given and fills absent output', async () => {
+        const seen: unknown[] = []
+        const stand = {
+            process: {
+                run: async (_argv: unknown, init: unknown) => {
+                    seen.push(init)
+
+                    return { exitCode: 3 }
+                },
+            },
+            plugin: { root: '/p' },
+        }
+        const io = ioOf(stand as never)
+        expect(await io.run(['x'], 5)).toEqual({ exitCode: 3, stdout: '', stderr: '' })
+        await io.run(['x'], 5, 'in')
+        expect(seen).toEqual([{ timeoutMs: 5 }, { timeoutMs: 5, stdin: 'in' }])
+        expect(io.pluginRoot).toBe('/p')
     })
 })
 

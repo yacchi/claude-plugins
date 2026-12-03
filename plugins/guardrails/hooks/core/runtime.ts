@@ -6,18 +6,30 @@ import { evaluate } from './engine.ts'
 import { noteAgentResult, noteCallEnd, noteCallStart, noteHumanPrompt, noteTurnStart, turnState, view } from './ledger.ts'
 import { appendFires } from './log.ts'
 import { entryOf, fingerprint, ledgerSummary } from './context.ts'
+import { loadSnapshot } from './store.ts'
 import type { EngineDeps } from './engine.ts'
 import type { Entry } from './ledger.ts'
+import type { Snapshot } from './learned.ts'
 import type { Io, SessionFacts } from './io.ts'
 import type { Rule } from './types.ts'
 
+// A broken store must not cost the call its checks.
+const snapshotFor = async (io: Io, nowMs: number): Promise<Snapshot | undefined> => {
+    try {
+        return await loadSnapshot(io, nowMs)
+    } catch {
+        return undefined
+    }
+}
+
 // The judge is never asked here: ask findings are dropped outside the stop point. The prompt and memory
 // texts stay empty for the same reason; only the ledger summary is meaningful at the tool and prompt points.
-const depsFor = (session: string): EngineDeps => ({
+const depsFor = (session: string, snapshot: Snapshot | undefined): EngineDeps => ({
     judge: async () => ({ kind: 'skipped', ms: 0 }),
     ledger: () => ledgerSummary(view(session).entries),
     prompts: async () => '',
     memory: async () => '',
+    snapshot,
 })
 
 // A person's prompt opens the next human turn; the turn is opened before evaluate so the prompt rules see it,
@@ -26,7 +38,8 @@ export async function onPrompt(io: Io, rules: readonly Rule[], s: SessionFacts, 
     try {
         const nowMs = await io.now()
         noteHumanPrompt(s.id, text, nowMs)
-        const verdict = await evaluate(rules, { point: 'prompt', nowMs, turn: view(s.id), promptText: text }, turnState(s.id), depsFor(s.id))
+        const snapshot = await snapshotFor(io, nowMs)
+        const verdict = await evaluate(rules, { point: 'prompt', nowMs, turn: view(s.id), promptText: text }, turnState(s.id), depsFor(s.id, snapshot))
         await appendFires(io, { session: s.id, cwd: s.cwd, humanTurn: view(s.id).humanTurn }, verdict.records)
         return verdict.context
     } catch {
@@ -49,7 +62,8 @@ export async function onToolCall(io: Io, rules: readonly Rule[], s: SessionFacts
     try {
         const nowMs = await io.now()
         const entry = entryOf(tool, input, nowMs)
-        const verdict = await evaluate(rules, { point: 'tool', nowMs, turn: view(s.id), pending: entry }, turnState(s.id), depsFor(s.id))
+        const snapshot = await snapshotFor(io, nowMs)
+        const verdict = await evaluate(rules, { point: 'tool', nowMs, turn: view(s.id), pending: entry }, turnState(s.id), depsFor(s.id, snapshot))
         await appendFires(io, { session: s.id, cwd: s.cwd, humanTurn: view(s.id).humanTurn }, verdict.records)
         if (verdict.deny) {
             return { deny: verdict.deny }

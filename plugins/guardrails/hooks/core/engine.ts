@@ -1,6 +1,8 @@
 import { ESCAPE, PREFIX } from './vocab.ts'
 import type { Judge, JudgeAnswer, JudgeRequest, JudgeResult } from './judge.ts'
 import type { TurnState } from './ledger.ts'
+import { codeView, EMPTY_LAYER, examplesFor, exemptBy, hasLearned, snapshotOf, stageOf, viewFor } from './learned.ts'
+import type { Snapshot } from './learned.ts'
 import type { Finding, FireRecord, Outcome, Point, Rule, RuleContext } from './types.ts'
 
 export type EngineDeps = {
@@ -8,6 +10,7 @@ export type EngineDeps = {
     ledger: () => string,              // the judge's tool_calls section
     prompts: () => Promise<string>,    // awaited only when an asked rule lists 'prompts'
     memory: () => Promise<string>,     // awaited only when an asked rule lists 'memory'
+    snapshot?: Snapshot,               // the learned layer; absent: snapshotOf(undefined, EMPTY_LAYER)
 }
 
 export type Verdict = { block?: string, deny?: string, context?: string, records: readonly FireRecord[] }
@@ -15,6 +18,7 @@ export type Verdict = { block?: string, deny?: string, context?: string, records
 type Ask = Extract<Finding, { kind: 'ask' }>
 
 // One rule that found something this evaluation. `text` is the message a firing rule puts in front of the model.
+// `learned` names the learned entries behind the outcome; `candidate` marks a rule still in its record-only stage.
 type Slot = {
     rule: Rule,
     finding: Finding,
@@ -23,10 +27,15 @@ type Slot = {
     text?: string,
     judgeMs?: number,
     unrecorded?: true,
+    learned?: readonly string[],
+    candidate?: true,
 }
 
 // Records and model-facing text are cut so a record stays short; the text itself keeps the whole message.
 const DETAIL_MAX = 200
+
+// An idle learned-pass is logged once per rule per turn, because the idle timer ticks every minute.
+const idlePasses = new WeakMap<TurnState, Set<string>>()
 
 // Never throws or rejects; mutates only the state it was given (a person's prompt gives the turn a fresh
 // TurnState, so a late evaluate never touches the next turn). ESCAPE and PREFIX come from ./vocab.ts.
@@ -39,10 +48,11 @@ export async function evaluate(rules: readonly Rule[], ctx: RuleContext, state: 
 }
 
 async function decide(rules: readonly Rule[], ctx: RuleContext, state: TurnState, deps: EngineDeps): Promise<Verdict> {
-    const slots = detect(rules, ctx)
+    const snap = deps.snapshot ?? snapshotOf(undefined, EMPTY_LAYER)
+    const slots = detect(rules, ctx, snap, state)
     applyEscapes(slots, escapeText(ctx), state)
     applyBounds(slots, ctx, state)
-    await judgeAsks(slots, ctx, state, deps)
+    await judgeAsks(slots, ctx, state, deps, snap)
     fire(slots, ctx, state)
 
     return verdict(ctx.point, slots)
@@ -61,27 +71,79 @@ function takes(point: Point, action: Rule['action']): boolean {
     }
 }
 
-function detect(rules: readonly Rule[], ctx: RuleContext): Slot[] {
+// The learned layer changes what a rule finds, so the code-only finding (base) and the learned one are compared:
+// a difference is the learned layer's doing, and each case below records that.
+function detect(rules: readonly Rule[], ctx: RuleContext, snap: Snapshot, state: TurnState): Slot[] {
     const slots: Slot[] = []
     for (const rule of rules) {
         if (rule.point !== ctx.point || !takes(ctx.point, rule.action)) {
             continue
         }
 
-        const finding = found(rule, ctx)
-        if (finding === undefined) {
+        const view = viewFor(snap, rule)
+        const finding = inScope(ctx, found(rule, { ...ctx, learned: view }))
+        const used = view.used()
+        const base = hasLearned(snap, rule.id) ? inScope(ctx, found(rule, { ...ctx, learned: codeView() })) : finding
+
+        const slot = caseOf(rule, ctx, snap, finding, base, used)
+        if (slot === undefined) {
             continue
         }
 
-        // Only a stop turn can be judged; an ask anywhere else is no finding.
-        if (finding.kind === 'ask' && ctx.point !== 'stop') {
-            continue
+        if (stageOf(snap, rule) === 'candidate') {
+            slot.candidate = true
         }
 
-        slots.push({ rule, finding })
+        if (ctx.point === 'idle' && slot.outcome === 'learned-pass') {
+            const passes = idlePasses.get(state) ?? new Set<string>()
+            idlePasses.set(state, passes)
+            if (passes.has(rule.id)) {
+                slot.unrecorded = true
+            } else {
+                passes.add(rule.id)
+            }
+        }
+
+        slots.push(slot)
     }
 
     return slots
+}
+
+// An ask is only judged at a stop; anywhere else it is no finding at all.
+function inScope(ctx: RuleContext, finding: Finding | undefined): Finding | undefined {
+    if (finding?.kind === 'ask' && ctx.point !== 'stop') {
+        return undefined
+    }
+
+    return finding
+}
+
+// The cases in order: an exception that exempts the finding (a), a learned finding the code does not make (b),
+// a finding only the learned layer adds to the code's (c), a finding both make (d), and no finding (e).
+function caseOf(rule: Rule, ctx: RuleContext, snap: Snapshot, finding: Finding | undefined, base: Finding | undefined, used: readonly string[]): Slot | undefined {
+    if (finding !== undefined) {
+        const exempt = exemptBy(snap, rule, ctx)
+        if (exempt !== undefined) {
+            return { rule, finding, outcome: 'learned-pass', detail: exempt, learned: [exempt] }
+        }
+    }
+
+    if (finding === undefined && base !== undefined) {
+        const learned = used.length > 0 ? used : snap.layer.entries.filter(e => e.rule === rule.id).map(e => e.id)
+
+        return { rule, finding: base, outcome: 'learned-pass', detail: clip(learned.join(',')), learned }
+    }
+
+    if (finding !== undefined && base === undefined) {
+        return used.length > 0 ? { rule, finding, learned: used } : { rule, finding }
+    }
+
+    if (finding !== undefined && base !== undefined) {
+        return { rule, finding }
+    }
+
+    return undefined
 }
 
 function found(rule: Rule, ctx: RuleContext): Finding | undefined {
@@ -110,21 +172,25 @@ function escapeText(ctx: RuleContext): string {
     }
 }
 
+// A slot the engine still decides: no outcome yet, and not a candidate (a candidate only records).
+const open = (slot: Slot): boolean => slot.outcome === undefined && slot.candidate !== true
+
 // A marker passes a rule that found something and has not been escaped in this turn; the first valid marker
 // for a rule wins, and a rule escaped once ignores later markers for the rest of the turn.
 function applyEscapes(slots: readonly Slot[], text: string, state: TurnState): void {
+    const eligible = slots.filter(open)
     const reasons = new Map<string, string>()
     for (const match of text.matchAll(ESCAPE)) {
         const id = match[1]
         const reason = match[2]
-        if (reasons.has(id) || state.escaped.has(id) || !slots.some(slot => slot.rule.id === id)) {
+        if (reasons.has(id) || state.escaped.has(id) || !eligible.some(slot => slot.rule.id === id)) {
             continue
         }
 
         reasons.set(id, reason)
     }
 
-    for (const slot of slots) {
+    for (const slot of eligible) {
         const reason = reasons.get(slot.rule.id)
         if (reason === undefined) {
             continue
@@ -138,7 +204,7 @@ function applyEscapes(slots: readonly Slot[], text: string, state: TurnState): v
 
 function applyBounds(slots: readonly Slot[], ctx: RuleContext, state: TurnState): void {
     for (const slot of slots) {
-        if (slot.outcome !== undefined || !state.blocked.has(slot.rule.id)) {
+        if (!open(slot) || !state.blocked.has(slot.rule.id)) {
             continue
         }
 
@@ -151,8 +217,8 @@ function applyBounds(slots: readonly Slot[], ctx: RuleContext, state: TurnState)
     }
 }
 
-async function judgeAsks(slots: readonly Slot[], ctx: RuleContext, state: TurnState, deps: EngineDeps): Promise<void> {
-    const asked = slots.filter((slot): slot is Slot & { finding: Ask } => slot.outcome === undefined && isAsk(slot.finding))
+async function judgeAsks(slots: readonly Slot[], ctx: RuleContext, state: TurnState, deps: EngineDeps, snap: Snapshot): Promise<void> {
+    const asked = slots.filter((slot): slot is Slot & { finding: Ask } => open(slot) && isAsk(slot.finding))
     if (asked.length === 0) {
         return
     }
@@ -160,7 +226,7 @@ async function judgeAsks(slots: readonly Slot[], ctx: RuleContext, state: TurnSt
     let result: JudgeResult | undefined
     try {
         const request: JudgeRequest = {
-            items: asked.map(slot => ({ ruleId: slot.rule.id, question: slot.finding.question })),
+            items: asked.map(slot => ({ ruleId: slot.rule.id, question: slot.finding.question + examplesFor(snap, slot.rule) })),
             finalText: ctx.finalText ?? '',
             ledger: deps.ledger(),
         }
@@ -212,7 +278,18 @@ function isAsk(finding: Finding): finding is Ask {
 
 function fire(slots: readonly Slot[], ctx: RuleContext, state: TurnState): void {
     for (const slot of slots) {
-        if (slot.outcome !== undefined || slot.unrecorded === true || slot.finding.kind !== 'fire') {
+        if (slot.outcome !== undefined || slot.unrecorded === true) {
+            continue
+        }
+
+        // A candidate is recorded with its message and never blocks, denies or adds context.
+        if (slot.candidate === true) {
+            slot.outcome = 'recorded'
+            slot.detail = clip(slot.finding.message)
+            continue
+        }
+
+        if (slot.finding.kind !== 'fire') {
             continue
         }
 
@@ -269,8 +346,9 @@ function record(slot: Slot): FireRecord[] {
     }
 
     const base: FireRecord = { rule: slot.rule.id, point: slot.rule.point, outcome: slot.outcome, detail: slot.detail ?? '' }
+    const judged = slot.judgeMs === undefined ? base : { ...base, judgeMs: slot.judgeMs }
 
-    return [slot.judgeMs === undefined ? base : { ...base, judgeMs: slot.judgeMs }]
+    return [slot.learned !== undefined && slot.learned.length > 0 ? { ...judged, learned: slot.learned } : judged]
 }
 
 function stopSuffix(id: string): string {

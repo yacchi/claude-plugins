@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Entry } from '../core/ledger.ts'
 import type { RuleContext } from '../core/types.ts'
+import { EMPTY_LAYER, codeView, snapshotOf, viewFor } from '../core/learned.ts'
+import type { LearnedEntry } from '../core/learned.ts'
 import { completion } from './completion.ts'
 
 const entry = (tool: string, fields: Partial<Entry> = {}): Entry => ({ tool, isError: false, startMs: 0, ...fields })
@@ -11,6 +13,10 @@ const stop = (entries: Entry[], finalText?: string): RuleContext => ({
     turn: { humanTurn: 1, startedMs: 0, prompt: '', entries },
     finalText,
 })
+
+const viewWith = (...entries: LearnedEntry[]) => viewFor(snapshotOf({ version: 1, entries, stages: {} }, EMPTY_LAYER), completion)
+const vocab = (id: string, facet: string, pattern: string): LearnedEntry => ({ id, rule: 'completion', kind: 'vocab', facet, pattern, reason: 'generic case', appliedMs: 1 })
+const threshold = (id: string, value: number): LearnedEntry => ({ id, rule: 'completion', kind: 'threshold', facet: 'claim-window', value, reason: 'generic case', appliedMs: 1 })
 
 const Q = 'Does the final message state as a fact that work in this turn is complete, deployed, fixed, pushed or verified (not a plan, a question, a partial status or a report of a failure)?'
 
@@ -115,9 +121,27 @@ describe('completion rule', () => {
         expect(completion.detect(stop([entry('Bash', { command: 'git push && gh pr checks 3' })], 'Pushed.'))).toBeUndefined()
     })
 
-    test('the claim kind is read from the whole tail, not only the claim', () => {
-        const ctx = stop([entry('Edit', { filePath: 'a.ts' }), entry('Bash', { command: 'pnpm test' })], 'PR #12 を更新し、修正しました。')
-        expect(completion.detect(ctx)).toBeDefined()
+    test('words elsewhere in the message do not raise the kind', () => {
+        const ctx = stop([entry('Edit', { filePath: 'a.ts' }), entry('Bash', { command: 'pnpm test' })], 'PR #12 について、修正しました。')
+        expect(completion.detect(ctx)).toBeUndefined()
+    })
+
+    test('a merge checked with gh pr view passes even when the message says no deploy happened', () => {
+        const ctx = stop(
+            [entry('Bash', { command: 'gh pr merge 42 --merge --match-head-commit 0123abc' }), entry('Bash', { command: "gh pr view 42 --json state,mergeCommit --jq '.state'" })],
+            '#42 を承認し、マージしました。デプロイはしていません。',
+        )
+        expect(completion.detect(ctx)).toBeUndefined()
+    })
+
+    test('a merge is a remote change even when the claim word is local', () => {
+        const ctx = stop([entry('Bash', { command: 'gh pr merge 3 --squash' }), entry('Bash', { command: 'pnpm test' })], '完了しました。')
+        expect(completion.detect(ctx)?.message).toContain(REMOTE_NEED)
+    })
+
+    test('a deploy claim word still needs a post-deploy observation after a plain edit', () => {
+        const ctx = stop([entry('Edit', { filePath: 'src/a.ts' }), entry('Bash', { command: 'pnpm test' })], 'デプロイしました。')
+        expect(completion.detect(ctx)?.message).toContain(DEPLOY_NEED)
     })
 
     test('a deploy claim needs a post-deploy observation, not a review agent', () => {
@@ -164,5 +188,117 @@ describe('completion rule', () => {
     test('the change description is cut to 80 characters', () => {
         const finding = completion.detect(stop([entry('Edit', { filePath: 'src/' + 'a'.repeat(100) + '.ts' })], 'Done.'))
         expect(finding?.message).toContain('(Edit: src/' + 'a'.repeat(70) + ')')
+    })
+
+    test('a learned claim phrase makes a finding the code alone does not', () => {
+        const edit = [entry('Edit', { filePath: 'src/a.ts' })]
+        expect(completion.detect(stop(edit, 'ひととおり仕上げました。'))).toBeUndefined()
+        const view = viewWith(vocab('c1', 'claim', '仕上げました'))
+        const finding = completion.detect({ ...stop(edit, 'ひととおり仕上げました。'), learned: view })
+        expect(finding?.message.startsWith('The final message claims "仕上げました" but no re-run, test, build or check')).toBe(true)
+        expect(view.used()).toEqual(['c1'])
+    })
+
+    test('a learned not-claim phrase removes a claim the code alone would quote', () => {
+        const edit = [entry('Edit', { filePath: 'src/a.ts' })]
+        expect(completion.detect(stop(edit, '確認済みかどうかは未確認です。'))?.message.startsWith('The final message claims "確認済み"')).toBe(true)
+        const view = viewWith(vocab('n1', 'not-claim', '確認済みかどうか'))
+        expect(completion.detect({ ...stop(edit, '確認済みかどうかは未確認です。'), learned: view })).toBeUndefined()
+        expect(view.used()).toEqual(['n1'])
+    })
+
+    test('the not-claim span is stripped before the claim is searched', () => {
+        const edit = [entry('Edit', { filePath: 'src/a.ts' })]
+        const text = '確認済みかどうかは未確認です。修正しました。'
+        const view = viewWith(vocab('n1', 'not-claim', '確認済みかどうか'))
+        const finding = completion.detect({ ...stop(edit, text), learned: view })
+        expect(finding?.message.startsWith('The final message claims "修正しました"')).toBe(true)
+        expect(completion.detect(stop(edit, text))?.message.startsWith('The final message claims "確認済み"')).toBe(true)
+    })
+
+    test('a learned doc-path pattern makes an edit a non-change', () => {
+        const edit = [entry('Edit', { filePath: '/w/repo/docs/guide.adoc' })]
+        expect(completion.detect(stop(edit, '修正しました。'))).toBeDefined()
+        const view = viewWith(vocab('d1', 'doc-path', '\\.adoc$'))
+        expect(completion.detect({ ...stop(edit, '修正しました。'), learned: view })).toBeUndefined()
+        expect(view.used()).toEqual(['d1'])
+    })
+
+    test('a learned change-bash pattern makes a command a change', () => {
+        const calls = [entry('Bash', { command: 'rsync -a dist/ example.com:/srv/app' })]
+        expect(completion.detect(stop(calls, '反映しました。'))).toBeUndefined()
+        const view = viewWith(vocab('b1', 'change-bash', '\\brsync\\b'))
+        expect(completion.detect({ ...stop(calls, '反映しました。'), learned: view })).toEqual({
+            kind: 'ask',
+            evidence: [],
+            question: Q,
+            message: 'The final message claims "反映しました" but no re-run, test, build or check ran after the last change (Bash: rsync -a dist/ example.com:/srv/app). Run it now and report what you observed.',
+        })
+    })
+
+    test('a learned verify-bash pattern satisfies a local claim', () => {
+        const calls = [entry('Edit', { filePath: 'src/a.ts' }), entry('Bash', { command: 'make ci' })]
+        expect(completion.detect(stop(calls, '修正しました。'))).toBeDefined()
+        const view = viewWith(vocab('v1', 'verify-bash', '\\bmake\\s+ci\\b'))
+        expect(completion.detect({ ...stop(calls, '修正しました。'), learned: view })).toBeUndefined()
+        expect(view.used()).toEqual(['v1'])
+    })
+
+    test('a learned remote-bash pattern satisfies a push claim', () => {
+        const calls = [entry('Bash', { command: 'git push origin feature/x' }), entry('Bash', { command: 'hub ci-status' })]
+        expect(completion.detect(stop(calls, 'プッシュしました。'))).toBeDefined()
+        const view = viewWith(vocab('r1', 'remote-bash', '\\bhub\\s+ci-status\\b'))
+        expect(completion.detect({ ...stop(calls, 'プッシュしました。'), learned: view })).toBeUndefined()
+    })
+
+    test('a learned verify-bash pattern does not satisfy a push claim', () => {
+        const calls = [entry('Bash', { command: 'git push origin feature/x' }), entry('Bash', { command: 'make ci' })]
+        const view = viewWith(vocab('v1', 'verify-bash', '\\bmake\\s+ci\\b'))
+        const finding = completion.detect({ ...stop(calls, 'プッシュしました。'), learned: view })
+        expect(finding?.message).toContain('remote check (gh pr checks, gh pr view or gh run view)')
+        expect(view.used()).toEqual([])
+    })
+
+    test('a learned observe-bash pattern satisfies a deploy claim and a local claim', () => {
+        const deploy = [entry('Bash', { command: 'pnpm run deploy' }), entry('Bash', { command: 'http GET https://example.com/health' })]
+        expect(completion.detect(stop(deploy, 'デプロイしました。'))).toBeDefined()
+        const view = viewWith(vocab('o1', 'observe-bash', '\\bhttp\\s+GET\\b'))
+        expect(completion.detect({ ...stop(deploy, 'デプロイしました。'), learned: view })).toBeUndefined()
+
+        const local = [entry('Edit', { filePath: 'src/a.ts' }), entry('Bash', { command: 'http GET https://example.com/health' })]
+        expect(completion.detect({ ...stop(local, '修正しました。'), learned: viewWith(vocab('o1', 'observe-bash', '\\bhttp\\s+GET\\b')) })).toBeUndefined()
+    })
+
+    test('the inline verify-after-change check stays code-only', () => {
+        const view = viewWith(vocab('v1', 'verify-bash', '\\bmake\\s+ci\\b'))
+        expect(completion.detect({ ...stop([entry('Bash', { command: 'git commit -m wip && make ci' })], 'Done.'), learned: view })).toBeDefined()
+    })
+
+    test('the claim window threshold can be widened and narrowed by a learned value', () => {
+        const edit = [entry('Edit', { filePath: 'src/a.ts' })]
+        expect(completion.detect(stop(edit, '修正しました。' + 'x'.repeat(2000)))).toBeUndefined()
+        const wide = viewWith(threshold('t1', 2500))
+        expect(completion.detect({ ...stop(edit, '修正しました。' + 'x'.repeat(2000)), learned: wide })).toBeDefined()
+        expect(wide.used()).toContain('t1')
+
+        expect(completion.detect(stop(edit, '修正しました。' + 'x'.repeat(1000)))).toBeDefined()
+        expect(completion.detect({ ...stop(edit, '修正しました。' + 'x'.repeat(1000)), learned: viewWith(threshold('t2', 800)) })).toBeUndefined()
+    })
+
+    test('a learned entry of another rule changes nothing', () => {
+        const other: LearnedEntry = { id: 'p1', rule: 'permission', kind: 'vocab', facet: 'claim', pattern: '仕上げました', reason: 'generic case', appliedMs: 1 }
+        expect(completion.detect({ ...stop([entry('Edit', { filePath: 'src/a.ts' })], 'ひととおり仕上げました。'), learned: viewWith(other) })).toBeUndefined()
+    })
+
+    test('every fixture holds with no learned view and with the code-only view', () => {
+        const fixtures = completion.fixtures ?? []
+        expect(fixtures.filter((f) => f.fire).length).toBe(6)
+        expect(fixtures.filter((f) => !f.fire).length).toBe(3)
+        for (const f of fixtures) {
+            const entries = (f.calls ?? []).map((call) => ({ ...call, startMs: call.startMs ?? 0, isError: call.isError ?? false }))
+            const ctx: RuleContext = { point: 'stop', nowMs: 0, turn: { humanTurn: 1, startedMs: 0, prompt: '', entries }, finalText: f.finalText }
+            expect(completion.detect(ctx) !== undefined).toBe(f.fire)
+            expect(completion.detect({ ...ctx, learned: codeView() }) !== undefined).toBe(f.fire)
+        }
     })
 })

@@ -42,8 +42,10 @@ const lineOf = (ts: string, meta: FireMeta, record: FireRecord): string => {
         outcome: record.outcome,
         detail: record.detail.slice(0, MAX_DETAIL),
     }
+    const learned = record.learned !== undefined && record.learned.length > 0 ? { learned: record.learned } : {}
+    const judge = record.judgeMs === undefined ? {} : { judgeMs: record.judgeMs }
 
-    return JSON.stringify(record.judgeMs === undefined ? base : { ...base, judgeMs: record.judgeMs })
+    return JSON.stringify({ ...base, ...learned, ...judge })
 }
 
 // Never rejects: a failed write drops the records from disk, but they stay in

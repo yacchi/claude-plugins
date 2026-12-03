@@ -1,16 +1,24 @@
 import ast
+import contextlib
 import datetime
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bin', 'guardrails-measure')
 
 SINCE = '2025-12-29'
 UNTIL = '2026-01-11'
+
+NOW = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
 
 EXPECTED_MARKDOWN = '\n'.join([
     '# guardrails trends 2025-12-29 .. 2026-01-11',
@@ -22,11 +30,11 @@ EXPECTED_MARKDOWN = '\n'.join([
     '| 2026-W02 | 1 | 0.0 | 0 | 0 | 0 | 0 | 0 |',
     '',
     '## Rules',
-    '| rule | fired | escaped | escape % | exhausted | judged-pass | judge errors | median judge ms |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
-    '| completion | 1 | 1 | 50.0 | 1 | 1 | 2 | 250 |',
-    '| permission | 3 | 0 | 0.0 | 0 | 0 | 0 | - |',
-    '| waits | 0 | 0 | - | 1 | 0 | 0 | - |',
+    '| rule | fired | escaped | escape % | exhausted | judged-pass | judge errors | median judge ms | learned-pass | recorded |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    '| completion | 1 | 1 | 50.0 | 1 | 1 | 2 | 250 | 0 | 0 |',
+    '| permission | 3 | 0 | 0.0 | 0 | 0 | 0 | - | 1 | 0 |',
+    '| waits | 0 | 0 | - | 1 | 0 | 0 | - | 0 | 1 |',
 ]) + '\n'
 
 EXPECTED_JSON = {
@@ -65,6 +73,8 @@ EXPECTED_JSON = {
             'judged_pass': 1,
             'judge_errors': 2,
             'median_judge_ms': 250,
+            'learned_pass': 0,
+            'recorded': 0,
         },
         {
             'rule': 'permission',
@@ -75,6 +85,8 @@ EXPECTED_JSON = {
             'judged_pass': 0,
             'judge_errors': 0,
             'median_judge_ms': None,
+            'learned_pass': 1,
+            'recorded': 0,
         },
         {
             'rule': 'waits',
@@ -85,6 +97,8 @@ EXPECTED_JSON = {
             'judged_pass': 0,
             'judge_errors': 0,
             'median_judge_ms': None,
+            'learned_pass': 0,
+            'recorded': 1,
         },
     ],
 }
@@ -163,6 +177,8 @@ def _write_state(state):
         _fire('2026-01-02T00:00:00.000Z', 'permission', 'denied'),
         _fire('2026-01-02T00:00:00.000Z', 'permission', 'context'),
         _fire('2026-01-02T00:00:00.000Z', 'waits', 'exhausted'),
+        _fire('2026-01-02T00:00:00.000Z', 'permission', 'learned-pass'),
+        _fire('2026-01-02T00:00:00.000Z', 'waits', 'recorded'),
         'not json',
         '[1, 2]',
         '{"rule": "x"}',
@@ -181,7 +197,7 @@ class GuardrailsMeasureTest(unittest.TestCase):
         _write_projects(self.projects)
         _write_state(self.state)
 
-    def _run(self, args, **overrides):
+    def _run(self, args, stdin=None, **overrides):
         env = os.environ.copy()
         env['TZ'] = 'Asia/Tokyo'
         env['PYTHONIOENCODING'] = 'utf-8'
@@ -197,7 +213,35 @@ class GuardrailsMeasureTest(unittest.TestCase):
             capture_output=True,
             encoding='utf-8',
             env=env,
+            input=stdin,
         )
+
+    def _isolated(self):
+        home = os.path.join(self.root, 'home')
+        os.makedirs(home, exist_ok=True)
+        git_config = os.path.join(self.root, 'gitconfig')
+        with open(git_config, 'a', encoding='utf-8'):
+            pass
+        return {
+            'HOME': home,
+            'GIT_CONFIG_GLOBAL': git_config,
+            'GIT_CONFIG_NOSYSTEM': '1',
+            'LOGNAME': 'tester',
+            'USER': 'tester',
+        }
+
+    def _load_cli(self):
+        loader = importlib.machinery.SourceFileLoader('guardrails_measure_cli', SCRIPT)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def _in_process(self, cli, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(argv)
+        return code, out.getvalue()
 
     def _window(self, *extra):
         return ['--since', SINCE, '--until', UNTIL, '--projects', self.projects, '--state', self.state, *extra]
@@ -300,9 +344,188 @@ class GuardrailsMeasureTest(unittest.TestCase):
             for name in names:
                 top = name.split('.')[0]
                 self.assertTrue(
-                    top == 'transcripts' or top in sys.stdlib_module_names,
+                    top in {'transcripts', 'signals', 'evaluate', 'scan', 'promote'}
+                    or top in sys.stdlib_module_names,
                     f'non-stdlib import: {name}',
                 )
+
+    def test_signals_subcommand_prints_collected_signals_unescaped(self):
+        cli = self._load_cli()
+        collected = [{'id': 'a1', 'excerpt': {'prompt': 'テストはまだ実行していません'}}]
+        with mock.patch.object(cli, 'signals') as signals_mod:
+            signals_mod.collect.return_value = collected
+            code, out = self._in_process(cli, [
+                'signals', '--json', '--state', self.state, '--projects', self.projects,
+                '--now', '2026-01-02T00:00:00Z',
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, json.dumps({'signals': collected}, ensure_ascii=False) + '\n')
+        self.assertIn('テストはまだ実行していません', out)
+        signals_mod.collect.assert_called_once_with(self.state, self.projects, NOW)
+
+    def test_evaluate_subcommand_prints_evaluate_result(self):
+        cli = self._load_cli()
+        result = {'rollback': [], 'stages': [], 'promotable': ['L1'], 'promotable_stages': []}
+        with mock.patch.object(cli, 'evaluate') as evaluate_mod:
+            evaluate_mod.evaluate.return_value = result
+            code, out = self._in_process(cli, [
+                'evaluate', '--json', '--state', self.state, '--projects', self.projects,
+                '--now', '2026-01-02T00:00:00Z',
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), result)
+        evaluate_mod.evaluate.assert_called_once_with(self.state, self.projects, NOW)
+
+    def test_scan_subcommand_reads_stdin_and_uses_local_denylist(self):
+        cli = self._load_cli()
+        with mock.patch.object(cli, 'scan') as scan_mod, \
+                mock.patch.object(sys, 'stdin', io.StringIO('{"texts": ["a", "b"]}')):
+            scan_mod.local_denylist.return_value = ['tester']
+            scan_mod.scan.return_value = [{'index': 1, 'kind': 'email'}]
+            code, out = self._in_process(cli, ['scan', '--json', '--state', self.state])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {'hits': [{'index': 1, 'kind': 'email'}]})
+        scan_mod.local_denylist.assert_called_once_with(self.state)
+        scan_mod.scan.assert_called_once_with(['a', 'b'], ['tester'])
+
+    def test_promote_subcommand_splits_comma_lists(self):
+        cli = self._load_cli()
+        with mock.patch.object(cli, 'promote') as promote_mod:
+            promote_mod.promote.return_value = {'status': 'nothing'}
+            code, _ = self._in_process(cli, [
+                'promote', '--json', '--state', self.state, '--projects', self.projects,
+                '--now', '2026-01-02T00:00:00Z', '--repo', '/w/repo',
+                '--ids', 'L1,L2', '--stages', 'assertion-evidence',
+            ])
+            self.assertEqual(code, 0)
+            promote_mod.promote.assert_called_once_with(
+                '/w/repo', self.state, ['L1', 'L2'], ['assertion-evidence'], NOW,
+            )
+
+            promote_mod.promote.reset_mock()
+            code, _ = self._in_process(cli, [
+                'promote', '--json', '--state', self.state, '--repo', '/w/repo', '--ids', '', '--stages', '',
+            ])
+            self.assertEqual(code, 0)
+            args = promote_mod.promote.call_args.args
+            self.assertEqual(args[2], [])
+            self.assertEqual(args[3], [])
+
+    def test_zoneless_now_is_read_as_local_time(self):
+        cli = self._load_cli()
+        with mock.patch.dict(os.environ, {'TZ': 'Asia/Tokyo'}):
+            time.tzset()
+            try:
+                with mock.patch.object(cli, 'evaluate') as evaluate_mod:
+                    evaluate_mod.evaluate.return_value = {}
+                    code, _ = self._in_process(cli, [
+                        'evaluate', '--json', '--state', self.state, '--projects', self.projects,
+                        '--now', '2026-01-02T09:00:00',
+                    ])
+            finally:
+                time.tzset()
+        self.assertEqual(code, 0)
+        now = evaluate_mod.evaluate.call_args.args[2]
+        self.assertEqual(now, NOW)
+        self.assertIsNotNone(now.tzinfo)
+
+    def test_missing_now_is_passed_as_aware_datetime(self):
+        cli = self._load_cli()
+        with mock.patch.object(cli, 'evaluate') as evaluate_mod:
+            evaluate_mod.evaluate.return_value = {}
+            code, _ = self._in_process(cli, ['evaluate', '--json', '--state', self.state, '--projects', self.projects])
+        self.assertEqual(code, 0)
+        now = evaluate_mod.evaluate.call_args.args[2]
+        self.assertIsNotNone(now.tzinfo)
+
+    def test_missing_state_and_projects_fall_back_to_env_defaults(self):
+        cli = self._load_cli()
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': '/w/state', 'CLAUDE_CONFIG_DIR': '/w/cfg'}), \
+                mock.patch.object(cli, 'evaluate') as evaluate_mod:
+            evaluate_mod.evaluate.return_value = {}
+            code, _ = self._in_process(cli, ['evaluate', '--json', '--now', '2026-01-02T00:00:00Z'])
+        self.assertEqual(code, 0)
+        evaluate_mod.evaluate.assert_called_once()
+        state, projects, _ = evaluate_mod.evaluate.call_args.args
+        self.assertEqual(state, '/w/state/claude-guardrails')
+        self.assertEqual(projects, '/w/cfg/projects')
+
+    def test_signals_subcommand_on_missing_dirs_prints_empty_list(self):
+        missing = os.path.join(self.root, 'missing')
+        result = self._run(
+            ['signals', '--json', '--state', missing, '--projects', missing],
+            **self._isolated(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout), {'signals': []})
+
+    def test_evaluate_subcommand_on_missing_dirs_prints_empty_result(self):
+        missing = os.path.join(self.root, 'missing')
+        result = self._run(
+            ['evaluate', '--json', '--state', missing, '--projects', missing],
+            **self._isolated(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout), {
+            'rollback': [], 'stages': [], 'promotable': [], 'promotable_stages': [],
+        })
+
+    def test_scan_subcommand_reports_email_by_kind(self):
+        missing = os.path.join(self.root, 'missing')
+        result = self._run(
+            ['scan', '--json', '--state', missing],
+            stdin='{"texts": ["mail a@example.com", "plain words"]}',
+            **self._isolated(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout), {'hits': [{'index': 0, 'kind': 'email'}]})
+
+    def test_promote_subcommand_with_nothing_to_do_reports_nothing(self):
+        missing = os.path.join(self.root, 'missing')
+        result = self._run(
+            [
+                'promote', '--json', '--state', missing, '--projects', missing,
+                '--repo', self.root, '--ids', '', '--stages', '',
+            ],
+            **self._isolated(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout)['status'], 'nothing')
+
+    def test_subcommand_usage_errors_exit_2_with_one_stderr_line(self):
+        missing = os.path.join(self.root, 'missing')
+        cases = [
+            (['signals', '--state', missing], None, '--json is required'),
+            (['bogus', '--json'], None, 'guardrails-measure: unknown subcommand: bogus'),
+            (['evaluate', '--json', '--repo', '/w/repo'], None, 'unrecognized arguments'),
+            (['promote', '--json', '--ids', '', '--stages', ''], None, '--repo'),
+            (['signals', '--json', '--now', 'garbage'], None, 'bad time: garbage'),
+        ]
+        for args, stdin, expected in cases:
+            with self.subTest(args=args):
+                result = self._run(args, stdin=stdin, **self._isolated())
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn(expected, result.stderr)
+
+    def test_scan_rejects_stdin_that_is_not_texts_object(self):
+        missing = os.path.join(self.root, 'missing')
+        bad_inputs = ['not json', '[1]', '{"texts": "a"}', '{"texts": [1]}', '{}']
+        for stdin in bad_inputs:
+            with self.subTest(stdin=stdin):
+                result = self._run(
+                    ['scan', '--json', '--state', missing],
+                    stdin=stdin,
+                    **self._isolated(),
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('stdin must be', result.stderr)
 
 
 if __name__ == '__main__':
