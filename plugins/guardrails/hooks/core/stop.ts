@@ -6,11 +6,25 @@ import { makeJudge } from './judge.ts'
 import { noteTurnEnd, view, turnState, idleSince, agentProgress } from './ledger.ts'
 import { appendFires } from './log.ts'
 import { ledgerSummary, promptsOf, instructionsPath, memoryPath } from './context.ts'
+import { loadSnapshot } from './store.ts'
+import type { Snapshot } from './learned.ts'
 import type { Io, SessionFacts } from './io.ts'
 import type { Rule } from './types.ts'
 
 const INSTRUCTIONS_CHARS = 4000
 const MEMORY_CHARS = 3000
+
+// A broken store must not cost the turn its checks.
+const snapshotFor = async (io: Io, nowMs: number): Promise<Snapshot | undefined> => {
+    try {
+        return await loadSnapshot(io, nowMs)
+    } catch {
+        return undefined
+    }
+}
+
+// The answer number within the current human turn, for rules that only care about the first answer.
+const replies = new Map<string, { humanTurn: number, count: number }>()
 
 // The judge's memory section: CLAUDE.md and the project's auto-memory, each cut to its own length.
 // A file that cannot be read is skipped; no part at all leaves the section empty.
@@ -55,11 +69,12 @@ const readOrUndefined = async (io: Io, path: string): Promise<string | undefined
 }
 
 // Built once per entry-point call. Messages and memory are read only when an asked rule lists them.
-const depsFor = (io: Io, s: SessionFacts): EngineDeps => ({
+const depsFor = (io: Io, s: SessionFacts, snapshot: Snapshot | undefined): EngineDeps => ({
     judge: makeJudge(io),
     ledger: () => ledgerSummary(view(s.id).entries),
     prompts: async () => promptsOf(await io.messages()),
     memory: () => memoryTextFor(io, s.root),
+    snapshot,
 })
 
 export async function onTurnEnd(io: Io, s: SessionFacts): Promise<void> {
@@ -76,11 +91,16 @@ export async function onStop(io: Io, rules: readonly Rule[], s: SessionFacts, an
         // Before evaluation, so the idle timer has its start even when nothing is found or evaluation fails.
         noteTurnEnd(s.id, nowMs)
         const humanTurn = view(s.id).humanTurn
+        // Counted before evaluation, so a failing evaluation still counts the answer.
+        const prev = replies.get(s.id)
+        const replyIndex = prev !== undefined && prev.humanTurn === humanTurn ? prev.count + 1 : 1
+        replies.set(s.id, { humanTurn, count: replyIndex })
+        const snapshot = await snapshotFor(io, nowMs)
         const verdict = await evaluate(
             rules,
-            { point: 'stop', nowMs, turn: view(s.id), finalText: answer },
+            { point: 'stop', nowMs, turn: view(s.id), finalText: answer, replyIndex },
             turnState(s.id),
-            depsFor(io, s),
+            depsFor(io, s, snapshot),
         )
         await appendFires(io, { session: s.id, cwd: s.cwd, humanTurn }, verdict.records)
         // A person's prompt that arrived while the judge ran has opened a new turn; the old turn's re-prompt is dropped.
@@ -103,6 +123,7 @@ export async function onIdle(
             return undefined
         }
         const humanTurn = view(s.id).humanTurn
+        const snapshot = await snapshotFor(io, nowMs)
         const verdict = await evaluate(
             rules,
             {
@@ -113,7 +134,7 @@ export async function onIdle(
                 idleSinceMs: since,
             },
             turnState(s.id),
-            depsFor(io, s),
+            depsFor(io, s, snapshot),
         )
         await appendFires(io, { session: s.id, cwd: s.cwd, humanTurn }, verdict.records)
         return verdict.block

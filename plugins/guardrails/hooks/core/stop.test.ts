@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { onIdle, onStop, onTurnEnd } from './stop.ts'
 import { idleSince, noteHumanPrompt, turnState } from './ledger.ts'
+import { onPrompt, onToolCall } from './runtime.ts'
+import { invalidate } from './store.ts'
 import type { CompleteRequest, Io, SessionFacts } from './io.ts'
 import type { Evidence, Rule } from './types.ts'
 
@@ -313,4 +315,131 @@ describe('failing host calls resolve without throwing', () => {
         noteHumanPrompt('s-all-fail', 'go', 0)
         await expect(onStop(io, [stopAsk(['prompts', 'memory'])], facts('s-all-fail'), 'done')).resolves.toBeUndefined()
     })
+})
+
+// The learned layer is cached per path for five minutes, so each case below drops the cache before and after itself.
+const LAYER = '/h/.local/state/claude-guardrails/learned/layer.json'
+const withCleanLayer = async (body: () => Promise<void>): Promise<void> => {
+    invalidate()
+    try {
+        await body()
+    } finally {
+        invalidate()
+    }
+}
+const layerWith = (entries: readonly unknown[]) => JSON.stringify({ version: 1, entries, stages: {} })
+
+describe('answer number and learned layer at the entry points', () => {
+    test('replyIndex counts answers per human turn and per session', () => withCleanLayer(async () => {
+        const seen: number[] = []
+        const counting: Rule = {
+            id: 't-reply',
+            point: 'stop',
+            action: 'block',
+            detect: (c) => {
+                seen.push(c.replyIndex ?? -1)
+                return undefined
+            },
+        }
+        const { io } = fakeIo()
+        noteHumanPrompt('s-reply', 'go', 0)
+        await onStop(io, [counting], facts('s-reply'), 'done')
+        await onStop(io, [counting], facts('s-reply'), 'done')
+        expect(seen).toEqual([1, 2])
+        noteHumanPrompt('s-reply-b', 'go', 0)
+        await onStop(io, [counting], facts('s-reply-b'), 'done')
+        expect(seen).toEqual([1, 2, 1])
+        noteHumanPrompt('s-reply', 'next', 5)
+        await onStop(io, [counting], facts('s-reply'), 'done')
+        expect(seen).toEqual([1, 2, 1, 1])
+    }))
+
+    test('an exception in the layer turns the stop finding into learned-pass', () => withCleanLayer(async () => {
+        const learnedStop: Rule = {
+            id: 't-learn',
+            point: 'stop',
+            action: 'block',
+            learn: { about: 'generic rule', exceptions: true },
+            detect: c => (c.finalText ?? '').includes('done') ? { kind: 'fire', message: 'Finish the work.' } : undefined,
+        }
+        const layer = layerWith([{ id: 'L000000000a', rule: 't-learn', kind: 'exception', pattern: 'not run yet', reason: 'generic reason', appliedMs: 1 }])
+        const { io, files } = fakeIo({ files: { [LAYER]: layer } })
+        noteHumanPrompt('s-learn-pass', 'go', 0)
+        expect(await onStop(io, [learnedStop], facts('s-learn-pass'), 'done, tests not run yet')).toBeUndefined()
+        const lines = fires(files, 's-learn-pass')
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toMatchObject({ rule: 't-learn', point: 'stop', outcome: 'learned-pass', detail: 'L000000000a', learned: ['L000000000a'] })
+
+        invalidate()
+        const control = fakeIo({ files: { [LAYER]: layer } })
+        noteHumanPrompt('s-learn-ctl', 'go', 0)
+        const block = await onStop(control.io, [learnedStop], facts('s-learn-ctl'), 'done')
+        expect(block).toContain('(t-learn) Finish the work.')
+        const controlLines = fires(control.files, 's-learn-ctl')
+        expect(controlLines).toHaveLength(1)
+        expect(controlLines[0]).toMatchObject({ outcome: 'blocked' })
+        expect(controlLines[0]).not.toHaveProperty('learned')
+    }))
+
+    test('a learned threshold turns the tool finding into learned-pass, and its absence denies', () => withCleanLayer(async () => {
+        const longCommand: Rule = {
+            id: 't-len',
+            point: 'tool',
+            action: 'block',
+            learn: { about: 'generic rule', thresholds: { maxLen: { base: 10, min: 1, max: 100, direction: 'suppress' } } },
+            detect: c => (c.pending?.command ?? '').length > (c.learned ? c.learned.threshold('maxLen', 10) : 10) ? { kind: 'fire', message: 'Too long.' } : undefined,
+        }
+        const layer = layerWith([{ id: 'L000000000b', rule: 't-len', kind: 'threshold', facet: 'maxLen', value: 50, reason: 'generic reason', appliedMs: 1 }])
+        const { io, files } = fakeIo({ files: { [LAYER]: layer } })
+        const allowed = await onToolCall(io, [longCommand], facts('s-tool-learn'), 'Bash', { command: 'echo 0123456789abcdef' })
+        expect(allowed).toHaveProperty('entry')
+        expect(allowed).not.toHaveProperty('deny')
+        expect(fires(files, 's-tool-learn')[0]).toMatchObject({ rule: 't-len', point: 'tool', outcome: 'learned-pass', detail: 'L000000000b', learned: ['L000000000b'] })
+
+        invalidate()
+        const control = fakeIo()
+        const denied = await onToolCall(control.io, [longCommand], facts('s-tool-ctl'), 'Bash', { command: 'echo 0123456789abcdef' })
+        expect(denied.deny).toContain('Too long.')
+        expect(fires(control.files, 's-tool-ctl')[0]).toMatchObject({ rule: 't-len', outcome: 'denied' })
+    }))
+
+    test('onPrompt passes the layer: an exception keeps the context out', () => withCleanLayer(async () => {
+        const context: Rule = {
+            id: 't-prompt',
+            point: 'prompt',
+            action: 'context',
+            learn: { about: 'generic rule', exceptions: true },
+            detect: () => ({ kind: 'fire', message: 'Mind it.' }),
+        }
+        const layer = layerWith([{ id: 'L000000000d', rule: 't-prompt', kind: 'exception', pattern: 'feature/x', reason: 'generic reason', appliedMs: 1 }])
+        const { io, files } = fakeIo({ files: { [LAYER]: layer } })
+        expect(await onPrompt(io, [context], facts('s-prompt-learn'), 'work on feature/x')).toBeUndefined()
+        expect(fires(files, 's-prompt-learn')[0]).toMatchObject({ rule: 't-prompt', outcome: 'learned-pass' })
+
+        invalidate()
+        const control = fakeIo()
+        expect(await onPrompt(control.io, [context], facts('s-prompt-ctl'), 'work on feature/x')).toContain('Mind it.')
+    }))
+
+    test('onIdle passes the layer: a learned threshold keeps the stalled-agent finding quiet', () => withCleanLayer(async () => {
+        const idleLearn: Rule = {
+            id: 't-idle-learn',
+            point: 'idle',
+            action: 'block',
+            learn: { about: 'generic rule', thresholds: { minAgents: { base: 1, min: 1, max: 5, direction: 'suppress' } } },
+            detect: c => (c.agents ?? []).length >= (c.learned ? c.learned.threshold('minAgents', 1) : 1) ? { kind: 'fire', message: 'Agents stalled.' } : undefined,
+        }
+        const layer = layerWith([{ id: 'L000000000e', rule: 't-idle-learn', kind: 'threshold', facet: 'minAgents', value: 2, reason: 'generic reason', appliedMs: 1 }])
+        const { io, files } = fakeIo({ files: { [LAYER]: layer } })
+        const f = facts('s-idle-learn')
+        await onTurnEnd(io, f)
+        expect(await onIdle(io, [idleLearn], f, [{ agentId: 'a1', type: 'worker' }])).toBeUndefined()
+        expect(fires(files, 's-idle-learn')[0]).toMatchObject({ rule: 't-idle-learn', point: 'idle', outcome: 'learned-pass' })
+    }))
+
+    test('a corrupt layer falls back to the code-only checks and never throws out of onStop', () => withCleanLayer(async () => {
+        const { io } = fakeIo({ files: { [LAYER]: '{bad' } })
+        noteHumanPrompt('s-corrupt', 'go', 0)
+        expect(await onStop(io, [stopFire], facts('s-corrupt'), 'done')).toContain('(t-stop) Finish the work.')
+    }))
 })

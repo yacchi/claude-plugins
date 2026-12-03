@@ -8,12 +8,13 @@ import { appendFires, stateDir } from './log.ts'
 const DIR = '/h/.local/state/claude-guardrails'
 const fireFile = (session: string) => `${DIR}/fires/${session}.jsonl`
 const meta = (session: string) => ({ session, cwd: '/w', humanTurn: 3 })
-const record = (detail = 'x', judgeMs?: number) => ({
+const record = (detail = 'x', judgeMs?: number, learned?: readonly string[]) => ({
     rule: 'completion',
     point: 'stop' as const,
     outcome: 'blocked' as const,
     detail,
     ...(judgeMs === undefined ? {} : { judgeMs }),
+    ...(learned === undefined ? {} : { learned }),
 })
 
 type Options = {
@@ -139,6 +140,42 @@ describe('appendFires', () => {
         await appendFires(io, meta(session), [record('x')])
 
         expect(files.get(fireFile(session))).toBe('{"ts":"2026-12-03T03:00:00.000Z","session":"fmt-2","cwd":"/w","humanTurn":3,"rule":"completion","point":"stop","outcome":"blocked","detail":"x"}\n')
+    })
+
+    test('writes learned between detail and judgeMs', async () => {
+        const session = 'learned-1'
+        const { io, files } = fakeIo({ env: { HOME: '/h' }, dirs: [`${DIR}/fires`] })
+
+        await appendFires(io, meta(session), [record('x', 1234, ['Lk3j9x0a1b2', 'Lm4'])])
+
+        expect(files.get(fireFile(session))).toBe('{"ts":"2026-12-03T03:00:00.000Z","session":"learned-1","cwd":"/w","humanTurn":3,"rule":"completion","point":"stop","outcome":"blocked","detail":"x","learned":["Lk3j9x0a1b2","Lm4"],"judgeMs":1234}\n')
+    })
+
+    test('writes learned alone after detail when there is no judgeMs', async () => {
+        const session = 'learned-2'
+        const { io, files } = fakeIo({ env: { HOME: '/h' }, dirs: [`${DIR}/fires`] })
+
+        await appendFires(io, meta(session), [record('x', undefined, ['Lk3j9x0a1b2'])])
+
+        expect(files.get(fireFile(session))).toBe('{"ts":"2026-12-03T03:00:00.000Z","session":"learned-2","cwd":"/w","humanTurn":3,"rule":"completion","point":"stop","outcome":"blocked","detail":"x","learned":["Lk3j9x0a1b2"]}\n')
+    })
+
+    test('omits learned when the record has none', async () => {
+        const session = 'learned-3'
+        const { io, files } = fakeIo({ env: { HOME: '/h' }, dirs: [`${DIR}/fires`] })
+
+        await appendFires(io, meta(session), [record('x')])
+
+        expect(files.get(fireFile(session))).toBe('{"ts":"2026-12-03T03:00:00.000Z","session":"learned-3","cwd":"/w","humanTurn":3,"rule":"completion","point":"stop","outcome":"blocked","detail":"x"}\n')
+    })
+
+    test('omits learned when it is an empty array', async () => {
+        const session = 'learned-4'
+        const { io, files } = fakeIo({ env: { HOME: '/h' }, dirs: [`${DIR}/fires`] })
+
+        await appendFires(io, meta(session), [record('x', 1234, [])])
+
+        expect(files.get(fireFile(session))).toBe('{"ts":"2026-12-03T03:00:00.000Z","session":"learned-4","cwd":"/w","humanTurn":3,"rule":"completion","point":"stop","outcome":"blocked","detail":"x","judgeMs":1234}\n')
     })
 
     test('cuts detail to 200 characters', async () => {
