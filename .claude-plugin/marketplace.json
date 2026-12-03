@@ -37,7 +37,7 @@
       "name": "guardrails",
       "source": "./plugins/guardrails",
       "description": "Session-wide guards for autonomous work: a completion-report gate, permission recall, and review-loop, silent-wait and stalled-agent caps, decided by code first and by at most one Haiku judgement per turn end",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "category": "productivity",
       "tags": ["guardrails", "hooks", "autonomy", "verification"]
     },

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "guardrails",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Session-wide guards for autonomous work: a completion-report gate, permission recall, and review-loop, silent-wait and stalled-agent caps, decided by code first and by at most one Haiku judgement per turn end",
   "author": {
     "name": "fujie"

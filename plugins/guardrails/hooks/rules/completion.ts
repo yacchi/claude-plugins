@@ -13,6 +13,8 @@ export const VERIFY_AGENT = /(review|レビュー|verif|検証|test|テスト|e2
 export const OBSERVE_AGENT = /(verif|検証|e2e|smoke|qa|動作確認)/i
 export const DEPLOY_CLAIM = /(デプロイ|deploy|リリース|release|shipped)/i
 export const REMOTE_CLAIM = /(プッシュ|push|マージ|merge|\bPR\b|プルリク|pull request)/i
+export const DEPLOY_CHANGE = /\bdeploy\b|\bterraform\s+apply\b|\bkubectl\s+apply\b|\bhelm\s+(upgrade|install)\b|\b(npm|pnpm|yarn)\s+publish\b/i
+export const REMOTE_CHANGE = /\bgit\s+push\b|\bgh\s+pr\s+(create|merge)\b/i
 
 // Heredoc bodies and quoted strings are data, not commands: they are removed before any Bash test.
 const HEREDOC = /<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\b/g
@@ -23,6 +25,17 @@ const CLAIM_WINDOW = 1500
 const CHANGE_CUT = 80
 
 type Kind = 'local' | 'remote' | 'deploy'
+
+const RANK: Record<Kind, number> = { local: 0, remote: 1, deploy: 2 }
+
+// The kind is what the turn actually did (the last change) or what the claim itself says, whichever needs more.
+// Other words in the message do not count: "デプロイはしていません" beside "マージしました" is not a deploy claim.
+function kindOf(last: Entry, claim: string): Kind {
+    const c = last.tool === 'Bash' ? clean(last.command) : ''
+    const byChange: Kind = DEPLOY_CHANGE.test(c) ? 'deploy' : REMOTE_CHANGE.test(c) ? 'remote' : 'local'
+    const byClaim: Kind = DEPLOY_CLAIM.test(claim) ? 'deploy' : REMOTE_CLAIM.test(claim) ? 'remote' : 'local'
+    return RANK[byChange] >= RANK[byClaim] ? byChange : byClaim
+}
 
 const Q = 'Does the final message state as a fact that work in this turn is complete, deployed, fixed, pushed or verified (not a plan, a question, a partial status or a report of a failure)?'
 
@@ -104,7 +117,7 @@ function detect(ctx: RuleContext): Finding | undefined {
     }
     const last = entries[lastIdx]
 
-    const kind: Kind = DEPLOY_CLAIM.test(tail) ? 'deploy' : REMOTE_CLAIM.test(tail) ? 'remote' : 'local'
+    const kind = kindOf(last, claim)
 
     if (entries.slice(lastIdx + 1).some((e) => evidence(e, kind))) {
         return undefined

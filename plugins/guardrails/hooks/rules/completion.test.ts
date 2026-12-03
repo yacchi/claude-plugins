@@ -115,9 +115,27 @@ describe('completion rule', () => {
         expect(completion.detect(stop([entry('Bash', { command: 'git push && gh pr checks 3' })], 'Pushed.'))).toBeUndefined()
     })
 
-    test('the claim kind is read from the whole tail, not only the claim', () => {
-        const ctx = stop([entry('Edit', { filePath: 'a.ts' }), entry('Bash', { command: 'pnpm test' })], 'PR #12 を更新し、修正しました。')
-        expect(completion.detect(ctx)).toBeDefined()
+    test('words elsewhere in the message do not raise the kind', () => {
+        const ctx = stop([entry('Edit', { filePath: 'a.ts' }), entry('Bash', { command: 'pnpm test' })], 'PR #12 について、修正しました。')
+        expect(completion.detect(ctx)).toBeUndefined()
+    })
+
+    test('a merge checked with gh pr view passes even when the message says no deploy happened', () => {
+        const ctx = stop(
+            [entry('Bash', { command: 'gh pr merge 42 --merge --match-head-commit 0123abc' }), entry('Bash', { command: "gh pr view 42 --json state,mergeCommit --jq '.state'" })],
+            '#42 を承認し、マージしました。デプロイはしていません。',
+        )
+        expect(completion.detect(ctx)).toBeUndefined()
+    })
+
+    test('a merge is a remote change even when the claim word is local', () => {
+        const ctx = stop([entry('Bash', { command: 'gh pr merge 3 --squash' }), entry('Bash', { command: 'pnpm test' })], '完了しました。')
+        expect(completion.detect(ctx)?.message).toContain(REMOTE_NEED)
+    })
+
+    test('a deploy claim word still needs a post-deploy observation after a plain edit', () => {
+        const ctx = stop([entry('Edit', { filePath: 'src/a.ts' }), entry('Bash', { command: 'pnpm test' })], 'デプロイしました。')
+        expect(completion.detect(ctx)?.message).toContain(DEPLOY_NEED)
     })
 
     test('a deploy claim needs a post-deploy observation, not a review agent', () => {
