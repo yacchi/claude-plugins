@@ -58,6 +58,15 @@ func (e *Executor) Prompt(ctx context.Context, s *host.Session, promptFiles []st
 	if status == "blocked" {
 		return e.blocked(ctx, s, name, resultPath)
 	}
+	if resumed {
+		// A live agent may have raised an --add-dir dialog since its last
+		// prompt: the prompt must not be typed into it.
+		if scr, err := e.screen(ctx, name); err == nil && host.IsAddDirText(scr) {
+			if _, err := e.answerAddDir(ctx, s, name, resultPath, scr); err != nil {
+				return err
+			}
+		}
+	}
 	line := host.PromptLine(promptFiles, resultPath)
 	if s.Pop("fork_first") && s.Str("warm_worktree") != "" {
 		warm := s.Str("warm_worktree")
@@ -104,8 +113,15 @@ func (e *Executor) blocked(ctx context.Context, s *host.Session, name, resultPat
 	if err != nil {
 		screen = ""
 	}
+	return e.dialogNeed(s, name, resultPath, screen)
+}
+
+// dialogNeed is the stall for a dialog on screen that the person answers.
+// approvals lists its text up to the terminal line, so the reach line goes
+// after the result line.
+func (e *Executor) dialogNeed(s *host.Session, name, resultPath, screen string) *host.NeedError {
 	return host.Need(host.KindStalled, "dialog:\n"+host.TailText(screen)+"\nterminal: "+name+
-		"\nworktree: "+s.Worktree+"\nresult: "+resultPath)
+		"\nworktree: "+s.Worktree+"\nresult: "+resultPath+"\nreach it: "+e.reach(name, "<keys>"))
 }
 
 // WaitResult waits for the result file without sending another prompt. A
@@ -193,6 +209,15 @@ func (e *Executor) waitResult(ctx context.Context, s *host.Session, resultPath s
 			if scrErr == nil && host.IsLoginText(scr) {
 				return nil, host.LoginNeed(name, host.TailText(scr))
 			}
+			// An --add-dir dialog reads as idle: it is answered (or stalls the
+			// task) before the idle logic can nudge it.
+			if scrErr == nil && host.IsAddDirText(scr) {
+				if _, err := e.answerAddDir(ctx, s, name, resultPath, scr); err != nil {
+					return nil, host.AsNeed(err)
+				}
+				idleSince, idleScreen = time.Time{}, ""
+				continue
+			}
 		}
 		// A result file that exists but does not parse, with the agent
 		// settled and the file no longer growing, will never get fixed.
@@ -220,7 +245,7 @@ func (e *Executor) waitResult(ctx context.Context, s *host.Session, resultPath s
 		} else if e.now().Sub(idleSince) >= grace {
 			if nudged {
 				return nil, host.Need(host.KindStalled, "idle without a result for "+host.Seconds(grace)+
-					"s after a nudge:\n"+host.TailText(scr))
+					"s after a nudge:\n"+host.TailText(scr)+"\nreach it: "+e.reach(name, "enter"))
 			}
 			nudged = true
 			if err := e.nudge(ctx, s, name, scr, resultPath); err != nil {
