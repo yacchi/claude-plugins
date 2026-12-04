@@ -320,6 +320,16 @@ func (e *Executor) openAgent(ctx context.Context, s *host.Session, fork bool) (s
 		break
 	}
 	if ready {
+		// herdr reports ready while an --add-dir dialog is still up: one read
+		// of the screen clears it before the first prompt can reach it.
+		if scr, err := e.screen(ctx, name); err == nil && host.IsAddDirText(scr) {
+			if _, err := e.acceptAddDirs(ctx, s, name, scr); err != nil {
+				return "", err
+			}
+			if err := e.awaitInput(ctx, s, name); err != nil {
+				return "", err
+			}
+		}
 		e.recordHosted(s)
 		return name, nil
 	}
@@ -350,9 +360,8 @@ func (e *Executor) openAgent(ctx context.Context, s *host.Session, fork bool) (s
 		if autoTrust && s.Truthy("created") {
 			why = " (auto_trust not applied: herdr not sandboxed: " + e.unsandboxed + ")"
 		}
-		home, _ := e.homeFor(e.sname)
 		return "", host.Need(host.KindTrust, s.Worktree+" needs the folder-trust dialog accepted once; "+
-			"open the herdr session "+e.sname+" (herdr home "+home+") and accept it"+why)
+			"accept it with: "+e.reach(name, "<keys>")+why)
 	}
 	// The default option is "No, exit": move down first, then Enter.
 	_, _, err = e.call(ctx, callTimeout, "", "agent", "send-keys", name, "down", "enter")
@@ -461,8 +470,7 @@ const addDirResend = 5 * time.Second
 // who created the tree: the answer holds for this session only and the
 // directories are orchestra's own.
 func (e *Executor) addDirNeed(s *host.Session, dir, screen string) *host.NeedError {
-	home, _ := e.homeFor(e.sname)
-	where := "open the herdr session " + e.sname + " (herdr home " + home + ") and accept it"
+	where := "accept it with: " + e.reach(s.Terminal, "<keys>")
 	switch {
 	case dir == "":
 		return host.Need(host.KindTrust, s.Worktree+" is held by Claude's --add-dir trust dialog, but the "+
@@ -519,6 +527,47 @@ func (e *Executor) acceptAddDirs(ctx context.Context, s *host.Session, name, scr
 		screen = next
 	}
 	return screen, nil
+}
+
+// answerAddDir answers an --add-dir dialog that comes up while a task is
+// running: accepted under addDirNeed as at startup, else a dialog stall for
+// the person. A prompt left unsent in the input box by the dialog gets its
+// Enter. The screen after the dialog is returned.
+func (e *Executor) answerAddDir(ctx context.Context, s *host.Session, name, resultPath, screen string) (string, error) {
+	dir := host.AddDirPath(host.SplitLines(screen))
+	if e.addDirNeed(s, dir, screen) != nil {
+		return "", e.dialogNeed(s, name, resultPath, screen)
+	}
+	next, err := e.acceptAddDirs(ctx, s, name, screen)
+	if err != nil {
+		if host.AsNeed(err).Kind == host.KindTrust {
+			return "", e.dialogNeed(s, name, resultPath, screen)
+		}
+		return "", err
+	}
+	return next, e.enterPending(ctx, s, name, next)
+}
+
+// enterPending sends Enter when prompt text sits unsent in Claude's input
+// box: the keys of a prompt typed while an --add-dir dialog was up went to
+// the dialog, so the prompt is only submitted by this Enter.
+func (e *Executor) enterPending(ctx context.Context, s *host.Session, name, screen string) error {
+	if text, ok := host.PendingInput(host.SplitLines(screen)); !ok || text == "" {
+		return nil
+	}
+	if _, _, err := e.call(ctx, callTimeout, "", "agent", "send-keys", name, "enter"); err != nil {
+		return host.Need(host.KindError, err.Error())
+	}
+	e.emit(s.Pkg, "nudge", name, map[string]any{"how": "enter", "reason": "add-dir"})
+	return nil
+}
+
+// reach is the command that answers the agent from outside orchestra. The
+// herdr home is the XDG_CONFIG_HOME of the session.
+func (e *Executor) reach(agent, keys string) string {
+	home, _ := e.homeFor(e.sname)
+	return "XDG_CONFIG_HOME=" + sandbox.ShellQuote(home) + " " + sandbox.ShellQuote(e.binary()) +
+		" --session " + e.sname + " agent send-keys " + agent + " " + keys
 }
 
 func (e *Executor) closeAgent(s *host.Session) {
