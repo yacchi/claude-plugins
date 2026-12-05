@@ -467,6 +467,21 @@ priority:
 # back to "on". ORCHESTRA_SESSION_CLEANUP=off disables it regardless of this
 # config value.
 #
+# stall (the stall watch, docs/design-stall-watch.md): every agent the main
+# loop spawns is put in a ledger at spawn, and a timer in the hooks module
+# checks it once a minute. An agent whose transcript, and every descendant's,
+# has not changed for `minutes` is reported to the instructor (a prompt naming
+# the handoff file it wrote and the moves: TaskStop + a fresh agent, or
+# `agent-exec hook stall-ack`); `waiting_minutes` applies instead while the
+# agent waits on its own background work with no child agent running. The
+# person is notified (PushNotification, else the terminal's notification)
+# `escalate_minutes` after the instructor was told, or at once when a
+# replacement `notify_after_handoffs` handoffs deep stalls again. It never
+# stops or starts an agent itself; in -p runs it judges and notifies nothing
+# (it only records spawns and keeps the check time), and in hosted worker
+# sessions it does nothing. "off" disables it; so do ORCHESTRA_STALL_GUARD=off and
+# ORCHESTRA_ENFORCEMENT=off.
+#
 # opt_in (default "block", or "off"): on the main thread of an Opus/Fable or unknown-model
 # session, workers (the orchestra-* agents, and general-purpose or claude once orchestra:run
 # was loaded in the turn) are denied until the user opts in: a typed /orchestra:run or /run,
@@ -498,6 +513,11 @@ enforcement:
   # older configs reads as 95). "off" disables either one; ORCHESTRA_USAGE_GUARD=off too.
   usage_advise: 75
   usage_guard: 95
+  stall:
+    minutes: 20
+    waiting_minutes: 10
+    escalate_minutes: 15
+    notify_after_handoffs: 2
   # Planner children (hooks/guards/fanout.ts): spawns per planner run, alive at once,
   # and tool-call budgets for a scout and a checker. "off" disables the guard.
   fanout:

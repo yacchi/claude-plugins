@@ -70,13 +70,21 @@ func RenderHandoff(h Handoff, agentType, agentID string, at time.Time) string {
 	blocks := []string{
 		fmt.Sprintf("# Handoff: %s %s", agentType, agentID),
 		fmt.Sprintf("Written %s when this agent returned. Start a fresh %s with this file instead of resuming the agent: read it first, then do the next step your prompt gives.", at.UTC().Format(time.RFC3339), agentType),
+	}
+	return strings.Join(append(blocks, HandoffSections(h)...), "\n\n") + "\n"
+}
+
+// HandoffSections are the markdown sections of the transcript facts (goal,
+// answer, failed commands, files changed and read), shared by the handoff of
+// a returning agent and the one the stall watch writes for a stalled agent.
+func HandoffSections(h Handoff) []string {
+	return []string{
 		"## Goal\n" + handoffBody(h.Goal, handoffGoalLines),
 		"## Answer\n" + handoffBody(h.Answer, handoffAnswerLines),
 		"## Failed commands\n" + handoffFailedBody(h.Failed),
 		"## Files changed\n" + handoffListBody(h.Changed),
 		"## Files read\n" + handoffListBody(h.Read),
 	}
-	return strings.Join(blocks, "\n\n") + "\n"
 }
 
 // handoffLine is the part of one transcript line the handoff reads.

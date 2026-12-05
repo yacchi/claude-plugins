@@ -466,30 +466,41 @@ export function hudTurnComplete($: EngineInterface, e: { agentId?: string, answe
     }
 }
 
-export const register: Register = (on, options) => {
-    if (options.hud === false) {
+// A spawn the HUD tracks: the watcher, and orchestra's own and workflow agents.
+// The plugin has one agent.spawn hook (orchestra.ts), which calls this with the
+// spawn's answer.
+export function hudAgentSpawn(
+    $: EngineInterface,
+    e: { subagentType: string, model?: string, description?: string, workflow?: unknown },
+    result: { agentId?: string, model?: string },
+): void {
+    if (!hudOn) {
         return
     }
-
-    on('agent.spawn', async ($, e, next) => {
-        const result = await next(e)
-        try {
-            if (result.agentId && e.subagentType === WATCHER) {
-                watchers.add(result.agentId)
-            }
-            if (result.agentId && (e.subagentType.startsWith('orchestra:') || e.workflow)) {
-                const bucket = e.subagentType === 'orchestra:orchestra-relay'
-                    ? 'relay'
-                    : familyOf(result.model || e.model)
-                tracked.set(result.agentId, { bucket, description: (e.description ?? '').slice(0, 60) })
-                render($)
-            }
-        } catch {
-            // the HUD must never break a spawn
+    try {
+        if (result.agentId && e.subagentType === WATCHER) {
+            watchers.add(result.agentId)
         }
+        if (result.agentId && (e.subagentType.startsWith('orchestra:') || e.workflow)) {
+            const bucket = e.subagentType === 'orchestra:orchestra-relay'
+                ? 'relay'
+                : familyOf(result.model || e.model)
+            tracked.set(result.agentId, { bucket, description: (e.description ?? '').slice(0, 60) })
+            render($)
+        }
+    } catch {
+        // the HUD must never break a spawn
+    }
+}
 
-        return result
-    }).catch(($, e, next) => next(e))
+// Whether the HUD is on (userConfig hud); spawns are tracked only then.
+let hudOn = false
+
+export const register: Register = (on, options) => {
+    hudOn = options.hud !== false
+    if (!hudOn) {
+        return
+    }
 
     // A wave is tracked from the Bash call that starts it, the main thread's
     // or a watcher subagent's (any other subagent's is left alone), and from

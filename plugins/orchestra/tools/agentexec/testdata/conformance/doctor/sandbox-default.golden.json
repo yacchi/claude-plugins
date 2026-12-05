@@ -69,6 +69,12 @@
                 "haiku": 100000
               },
               "session_cleanup": "on",
+              "stall": {
+                "escalate_minutes": 15,
+                "minutes": 20,
+                "notify_after_handoffs": 2,
+                "waiting_minutes": 10
+              },
               "turn_edits": 8,
               "usage_advise": 75,
               "usage_guard": 95,

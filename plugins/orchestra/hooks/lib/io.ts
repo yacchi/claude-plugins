@@ -14,6 +14,7 @@ export type EnvName =
     | 'ORCHESTRA_OPUS_NUDGE'
     | 'ORCHESTRA_RESUME_GUARD'
     | 'ORCHESTRA_SESSION_CLEANUP'
+    | 'ORCHESTRA_STALL_GUARD'
     | 'ORCHESTRA_TEST_GUARD'
     | 'ORCHESTRA_TREE_GUARD'
     | 'ORCHESTRA_TURN_GUARD'
@@ -29,6 +30,8 @@ export type AgentInfo = {
     status: string,
     parentId?: string,
     name?: string,
+    // The directory it works in (its worktree), when the engine says.
+    cwd?: string,
 }
 
 // One rate-limit window of the Claude plan (`$.session.usage().rateLimits`).

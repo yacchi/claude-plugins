@@ -260,17 +260,17 @@ export function redraw($: EngineInterface): void {
 const paneOf = async ($: EngineInterface) =>
     (await $.ui.panes().catch(() => [])).find(pane => pane.id === PANE)
 
+// Registers `/orchestra:progress`. The plugin has one unmatched session.start
+// hook (orchestra.ts), which calls this.
+export async function progressSessionStart($: EngineInterface): Promise<void> {
+    try {
+        await $.command.register({ name: 'progress', description: 'Toggle the orchestra wave progress pane' })
+    } catch {
+        // the HUD must never break a session start
+    }
+}
+
 export const registerProgress = (on: On, snapshot: () => Snapshot): void => {
-    on('session.start', async ($, e, next) => {
-        try {
-            await $.command.register({ name: 'progress', description: 'Toggle the orchestra wave progress pane' })
-        } catch {
-            // the HUD must never break a session start
-        }
-
-        return next(e)
-    }).catch(($, e, next) => next(e))
-
     // `/orchestra:progress` toggles the pane, wherever a surface places one.
     on('command.run', { command: 'progress' }, async $ => {
         if (await paneOf($)) {

@@ -57,6 +57,7 @@ var deps = map[string][]string{
 	"internal/dispatch":           {"internal/route", "internal/readiness", "internal/cooldown", "internal/isolate", "internal/capture", "internal/ledger", "internal/telemetry", "internal/sandbox"},
 	"internal/planning":           {"internal/config", "internal/wave/plan", "internal/dispatch", "internal/isolate"},
 	"internal/slot":               {"internal/config"},
+	"internal/stall":              {"internal/config", "internal/transcript"},
 	"internal/checks":             {"internal/config", "internal/fsutil", "internal/slot"},
 	"internal/wave/state":         {"internal/gitx", "internal/paths"},
 	"internal/wave/watch":         {"internal/fsutil", "internal/wave/plan", "internal/wave/state", "internal/approvals", "internal/statusfile"},

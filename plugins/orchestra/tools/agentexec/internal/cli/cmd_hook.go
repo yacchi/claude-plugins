@@ -30,7 +30,7 @@ var hookCtxIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 // stays out of the heartbeat in root's PersistentPreRun.
 func newHookCmd() *cobra.Command {
 	cmd := groupCommand("hook", "entry points for Claude Code's command hooks and the orchestra hooks module")
-	cmd.AddCommand(newHookSessionStartCmd(), newHookSeenCmd(), newHookContextCmd(), hookEnvTreeCmd(), hookHandoffCmd())
+	cmd.AddCommand(newHookSessionStartCmd(), newHookSeenCmd(), newHookContextCmd(), hookEnvTreeCmd(), hookHandoffCmd(), hookStallRegisterCmd(), hookStallCheckCmd(), hookStallAckCmd())
 	return cmd
 }
 
