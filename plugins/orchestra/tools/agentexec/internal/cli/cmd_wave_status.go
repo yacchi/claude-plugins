@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -14,9 +16,19 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/runner"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 	wavewatch "github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
+
+// stopResult is the stdout of `wave stop` when it closed or failed to close
+// a gone runner's worker sessions; with nothing to report, stop prints only
+// the stop_requested line.
+type stopResult struct {
+	StopRequested bool     `json:"stop_requested"`
+	Closed        []string `json:"closed,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
+}
 
 // ApprovalsPending reports how many approvals await a decision for a wave's
 // state file. The approvals package (which depends on wave/state) installs
@@ -63,7 +75,21 @@ func addWaveStatusCommands(parent *cobra.Command) {
 		if err := state.RequestStop(*stopState, *reason); err != nil {
 			return &ExitError{Code: 1, Msg: "wave stop: " + err.Error()}
 		}
-		_, err := fmt.Fprintln(cmd.OutOrStdout(), `{"stop_requested": true}`)
+		// A live runner closes its own worker sessions when it stops. When
+		// no runner is alive, nobody else will, so the CLI releases them here.
+		var closed, warnings []string
+		if rec, ok := wavewatch.ReadRecord(*stopState); !ok || !rec.Alive(*stopState) {
+			closed, warnings = runner.CloseHostedSessions(filepath.Dir(*stopState))
+		}
+		if len(closed) == 0 && len(warnings) == 0 {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), `{"stop_requested": true}`)
+			return err
+		}
+		b, err := json.Marshal(stopResult{StopRequested: true, Closed: closed, Warnings: warnings})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 		return err
 	}
 

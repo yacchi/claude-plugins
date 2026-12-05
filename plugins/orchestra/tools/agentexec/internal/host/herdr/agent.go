@@ -577,7 +577,7 @@ func (e *Executor) closeAgent(s *host.Session) {
 		return
 	}
 	handle := s.Terminal
-	if _, _, err := e.call(context.Background(), callTimeout, "", "workspace", "close", workspace); err != nil {
+	if _, _, err := e.call(context.Background(), callTimeout, s.Str("herdr_session"), "workspace", "close", workspace); err != nil {
 		e.warnf("%s", err)
 	} else if err := isolate.ClearHostSession(s.Worktree); err != nil && isDir(s.Worktree) {
 		e.warnf("could not clear the hosted session record of %s: %s", s.Worktree, err)

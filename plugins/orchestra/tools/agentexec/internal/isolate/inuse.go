@@ -16,13 +16,18 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/hostref"
 )
 
 // A tree somebody is still working in is never removed, not even with
-// --force (which discards content, not a live tree). Three signals: the
-// writer lease and the activity stamp the worktree-lease hook keeps in the
-// worktree's git dir, and the flock an `isolate integrate` into the tree
-// holds while it runs.
+// --force (which discards content, not a live tree). A tree whose hosted
+// pane (herdr workspace, Orca terminal) is open is in use whatever its age.
+// A tree whose host answers that the pane is gone ignores the lease and
+// activity stamps, because the worker that wrote them is gone with the pane;
+// only the flock an `isolate integrate` into the tree holds while it runs can
+// keep it. The lease and activity stamps decide only when the tree has no
+// host record or its host cannot tell. The stamps are the writer lease and
+// the activity stamp the worktree-lease hook keeps in the worktree's git dir.
 
 // The hook's on-disk contract (hooks/guards/worktree-lease.ts), last_seen in
 // epoch seconds. leaseFile: {agent_id, agent_type, last_seen, since}, taken
@@ -39,6 +44,9 @@ const (
 	// is taken when it starts.
 	defaultActivityWindow = 600 * time.Second
 )
+
+// hostProbeTimeout bounds asking a host whether a tree's session is open.
+var hostProbeTimeout = 2 * time.Second
 
 // envSeconds is the env var as seconds when it parses as a finite number
 // (as the hook reads it).
@@ -176,9 +184,33 @@ func integrateRunning(repo, task string) bool {
 	return errors.Is(err, syscall.EWOULDBLOCK)
 }
 
+// integrateBusy is the busy reason of a tree an `isolate integrate` is
+// working in.
+const integrateBusy = "in use: isolate integrate is running"
+
+// hostedOpen is the busy reason of a tree whose hosted pane is open.
+func hostedOpen(ref hostref.Ref) string {
+	if ref.Host == hostref.Orca {
+		return fmt.Sprintf("in use: the hosted worker in Orca terminal %s is still open", ref.Terminal)
+	}
+	return fmt.Sprintf("in use: the hosted worker in herdr workspace %s (session %s) is still open", ref.Workspace, ref.Session)
+}
+
 // inUse says why task's tree at path must not be removed now, "" when
-// nobody is working in it.
+// nobody is working in it. It writes nothing: sweep --dry-run calls it too.
 func inUse(repo, task, path string) string {
+	if ref, ok := readHostSession(path); ok {
+		switch hostref.Probe(ref, hostProbeTimeout) {
+		case hostref.Alive:
+			return hostedOpen(ref)
+		case hostref.Gone:
+			// The worker that wrote the stamps is gone with its pane.
+			if integrateRunning(repo, task) {
+				return integrateBusy
+			}
+			return ""
+		}
+	}
 	now := time.Now()
 	if reason := freshLease(path, now); reason != "" {
 		return reason
@@ -187,7 +219,7 @@ func inUse(repo, task, path string) string {
 		return reason
 	}
 	if integrateRunning(repo, task) {
-		return "in use: isolate integrate is running"
+		return integrateBusy
 	}
 	return ""
 }

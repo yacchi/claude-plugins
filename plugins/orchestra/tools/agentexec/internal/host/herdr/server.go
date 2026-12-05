@@ -586,10 +586,12 @@ func (e *Executor) setSandboxed(spec *sandbox.Spec, reason string) {
 
 // Shutdown stops the server once no workspace is left open in it, whoever
 // started it (a run that attached to an earlier run's server stops it too).
-// With keep_sessions a registered session left to resume keeps it; without,
-// this run's own package agents are closed first. Warm worktrees are
-// removed either way; warm records alone never keep the server, and a run
-// that never opened an agent still stops an idle server it finds running.
+// With keep_sessions the registered sessions are left alone for a later
+// resume, so the server stops only when none of their workspaces is open;
+// without, this run's own package agents are closed first. Warm worktrees
+// are removed either way; warm records alone never keep the server, and a
+// run that never opened an agent still stops an idle server it finds
+// running.
 func (e *Executor) Shutdown() {
 	e.warmCleanup()
 	e.mu.Lock()
@@ -598,14 +600,8 @@ func (e *Executor) Shutdown() {
 	if !ready && !e.statusRunning(context.Background()) {
 		return
 	}
-	if sd := e.StateDir(); sd != "" {
-		if e.cfg.Truthy("keep_sessions") {
-			if len(e.packageSessions(sd)) > 0 {
-				return
-			}
-		} else {
-			e.closeOwn(sd)
-		}
+	if sd := e.StateDir(); sd != "" && !e.cfg.Truthy("keep_sessions") {
+		e.closeOwn(sd)
 	}
 	if open, err := e.openWorkspaces(); err != nil || len(open) > 0 {
 		return // another run's package is still open in it, or nobody can tell

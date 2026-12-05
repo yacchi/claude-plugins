@@ -34,7 +34,7 @@ Read the statuses:
 | `would-remove` | clean, or already collected — safe to reclaim | sweep it |
 | `dirty` | holds changes nobody collected, an integration tree not yet merged into its assembly (`agent-exec isolate merge`), an assembly not yet landed on your branch (`agent-exec isolate land`), a parentless integration tree (only `--force` discards it), or a state the gate cannot verify (no baseline, failing diff) | **keep**; surface it to the user (see §3) |
 | `has-children` | still has child trees (work trees under an integration tree, integration trees under an assembly); never removed, not even with `--force` | handle the children first; re-run the sweep, which removes leaves before their parents |
-| `busy` | in use right now: a fresh worktree lease or activity stamp, or a running `isolate integrate` | leave it; re-run the sweep once that work ends |
+| `busy` | in use right now: the tree's hosted worker pane is still open, or (no host record, or the host cannot tell) a fresh worktree lease or activity stamp, or a running `isolate integrate` | leave it; re-run the sweep once that work ends |
 | `skipped` | the running session's own tree, another session still active, or newer than `--older-than` | leave it |
 | `orphan` (branches) | an `orchestra/*` branch whose worktree is gone | report; delete only if the user says so |
 

@@ -105,8 +105,8 @@ func TestMergeTakesTheTreeOfAClosedHostedSession(t *testing.T) {
 	if !exists(feat) || !exists(t1) {
 		t.Errorf("feat or t1 was removed")
 	}
-	if got := logged(log); got != "" {
-		t.Errorf("a busy tree's session was closed: %q", got)
+	if strings.Contains(logged(log), "workspace close") {
+		t.Errorf("a busy tree's session was closed: %q", logged(log))
 	}
 
 	if err := ClearHostSession(t1); err != nil {

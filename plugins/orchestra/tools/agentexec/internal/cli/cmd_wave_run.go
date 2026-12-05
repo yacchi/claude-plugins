@@ -21,6 +21,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/ledger"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/planning"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/runner"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
@@ -147,6 +148,11 @@ func addWaveRunCommands(parent *cobra.Command) {
 		if _, err := config.Resolve(); err != nil {
 			return exitf(3, "wave run: %s", err)
 		}
+		if !changed("repo") {
+			if err := waveRunRepoCheck(cmd.OutOrStdout(), o.Plan, runFormat.is("text")); err != nil {
+				return err
+			}
+		}
 		if err := waveRunPreflight(cmd.OutOrStdout(), o.Repo, o.Uncommitted, runFormat.is("text")); err != nil {
 			return err
 		}
@@ -175,6 +181,31 @@ func waveRunPreflight(out io.Writer, repo, uncommitted string, text bool) error 
 		return nil
 	}
 	rep := runner.Report{Status: "error", Reason: &res.Reason, Kind: "uncommitted"}
+	if err := writeResult(out, text, rep, func() string { return runner.FormatText(rep) }); err != nil {
+		return err
+	}
+	return &ExitError{Code: runner.ExitCode(rep)}
+}
+
+// waveRunRepoCheck refuses a start without --repo from a working directory
+// outside the repository the plan was made for (recorded by plan next --repo):
+// a wave started there would resume or build its trees in the wrong
+// repository. It only looks, so a refusal creates nothing. A plan with no
+// planning state, an unreadable one or no recorded repo is not checked.
+func waveRunRepoCheck(out io.Writer, planPath string, text bool) error {
+	st, err := planning.Load(planPath)
+	if err != nil || st.Repo == "" {
+		return nil
+	}
+	wd, _ := os.Getwd()
+	if isolate.SameRepo(wd, st.Repo) {
+		return nil
+	}
+	reason := fmt.Sprintf("the plan was made for %s (plan next --repo), but the working directory is not in a git repository; run wave run again with --repo %s", st.Repo, st.Repo)
+	if root, ok := gitx.RepoRoot(""); ok {
+		reason = fmt.Sprintf("the plan was made for %s (plan next --repo), but the working directory is in %s; run wave run again with --repo %s", st.Repo, root, st.Repo)
+	}
+	rep := runner.Report{Status: "error", Kind: "repo", Reason: &reason}
 	if err := writeResult(out, text, rep, func() string { return runner.FormatText(rep) }); err != nil {
 		return err
 	}

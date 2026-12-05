@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,6 +32,12 @@ type fakeHost struct {
 	work     func(pid, tree string)
 	wait     func(pid string) (map[string]any, error)
 	stateDir string
+
+	// startRepos is the repository of each Start; promptTrees and
+	// promptFiles are the tree and files of each Prompt.
+	startRepos  []string
+	promptTrees []string
+	promptFiles [][]string
 }
 
 func newFakeHost(name string) *fakeHost {
@@ -66,13 +73,16 @@ func (h *fakeHost) Start(_ context.Context, pid, repo, baseRef, _, _, _, _ strin
 	h.sessions[pid] = s
 	h.started = append(h.started, pid)
 	h.creates = append(h.creates, res.Status)
+	h.startRepos = append(h.startRepos, repo)
 	h.mu.Unlock()
 	return s, nil
 }
 
-func (h *fakeHost) Prompt(_ context.Context, s *host.Session, _ []string, _ string, _ time.Duration) error {
+func (h *fakeHost) Prompt(_ context.Context, s *host.Session, files []string, _ string, _ time.Duration) error {
 	h.mu.Lock()
 	h.prompts = append(h.prompts, s.Pkg)
+	h.promptTrees = append(h.promptTrees, s.Worktree)
+	h.promptFiles = append(h.promptFiles, append([]string{}, files...))
 	h.mu.Unlock()
 	if h.work != nil {
 		h.work(s.Pkg, s.Worktree)
@@ -277,4 +287,128 @@ func TestMaxInFlightResolution(t *testing.T) {
 			eq(t, "source", d["source"], any(c.source))
 		})
 	}
+}
+
+// foreignSession registers A's host session in a tree of repo-b, a second
+// repository, and returns that tree and the repository.
+func foreignSession(t *testing.T, w *waveRepo, h *fakeHost) (string, string) {
+	t.Helper()
+	repoB := filepath.Join(w.tmp, "repo-b")
+	writeFile(t, filepath.Join(repoB, "b.txt"), "b\n")
+	w.git(repoB, "init", "-q")
+	w.git(repoB, "add", "-A")
+	w.git(repoB, "commit", "-q", "-m", "init")
+	res, err := isolate.Create(repoB, "pkg-A", isolate.CreateOptions{Backend: isolate.BackendGit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.sessions["A"] = &host.Session{Pkg: "A", Name: "herdr", Worktree: res.Path, Terminal: "t-A",
+		Extra: map[string]any{"repo": repoB}}
+	return res.Path, repoB
+}
+
+func TestForeignRepoSessionIsClosedAndRebuiltInTheRunRepo(t *testing.T) {
+	w := newWaveRepo(t)
+	w.verifyMode = "final"
+	w.plan(pkgDef{id: "A"})
+	h := newFakeHost("herdr")
+	tree, repoB := foreignSession(t, w, h)
+	h.work = func(_, dir string) { writeFile(t, filepath.Join(dir, "a.txt"), "by claude\n") }
+	ex := newFake(t, map[string][]round{"A": {result(delegated, map[string]string{})}})
+	rep, code := w.runWithHost(ex, Deps{Host: h})
+	eq(t, "exit", code, 0)
+	eqJSON(t, "integrated", rep.Integrated, []string{"A"})
+	eqJSON(t, "started", h.started, []string{"A"})
+	eqJSON(t, "creates", h.creates, []string{"created"})
+	eqJSON(t, "start repos", h.startRepos, []string{w.repo})
+	if len(h.closed) == 0 || h.closed[0] != "A" {
+		t.Errorf("closed %v: the foreign session was not closed first", h.closed)
+	}
+	for _, dir := range h.promptTrees {
+		if dir == tree {
+			t.Errorf("the foreign tree %s was prompted", tree)
+		}
+	}
+	if len(h.promptTrees) < 1 {
+		t.Error("the fresh session was not prompted")
+	}
+	ev := w.details("host-foreign", "A")
+	if len(ev) == 0 {
+		t.Fatal("no host-foreign event")
+	}
+	eqJSON(t, "host-foreign", ev[0], map[string]any{"tree": tree, "repo": repoB, "want": w.repo, "removed": "removed"})
+	if _, err := os.Stat(tree); !os.IsNotExist(err) {
+		t.Errorf("the foreign tree is still on disk: %v", err)
+	}
+}
+
+func TestForeignRepoDirtySessionTreeIsNeverForced(t *testing.T) {
+	w := newWaveRepo(t)
+	w.verifyMode = "final"
+	w.plan(pkgDef{id: "A"})
+	h := newFakeHost("herdr")
+	tree, _ := foreignSession(t, w, h)
+	writeFile(t, filepath.Join(tree, "b.txt"), "wip\n")
+	h.work = func(_, dir string) { writeFile(t, filepath.Join(dir, "a.txt"), "by claude\n") }
+	ex := newFake(t, map[string][]round{"A": {result(delegated, map[string]string{})}})
+	_, code := w.runWithHost(ex, Deps{Host: h})
+	eq(t, "exit", code, 0)
+	eqJSON(t, "start repos", h.startRepos, []string{w.repo})
+	ev := w.details("host-foreign", "A")
+	if len(ev) == 0 {
+		t.Fatal("no host-foreign event")
+	}
+	eq(t, "removed", ev[0]["removed"], any("dirty"))
+	got, err := os.ReadFile(filepath.Join(tree, "b.txt"))
+	if err != nil || string(got) != "wip\n" {
+		t.Errorf("the dirty foreign tree lost its work: %q, %v", got, err)
+	}
+}
+
+func TestSessionInTheRunRepoIsResumed(t *testing.T) {
+	w := newWaveRepo(t)
+	w.verifyMode = "final"
+	w.plan(pkgDef{id: "A"})
+	h := newFakeHost("herdr")
+	res, err := isolate.Create(w.repo, "pkg-A", isolate.CreateOptions{Backend: isolate.BackendGit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.sessions["A"] = &host.Session{Pkg: "A", Name: "herdr", Worktree: res.Path, Terminal: "t-A"}
+	h.work = func(_, dir string) { writeFile(t, filepath.Join(dir, "a.txt"), "by claude\n") }
+	ex := newFake(t, map[string][]round{"A": {result(delegated, map[string]string{})}})
+	_, code := w.runWithHost(ex, Deps{Host: h})
+	eq(t, "exit", code, 0)
+	eq(t, "started", len(h.started), 0)
+	eq(t, "host-foreign", len(w.events("host-foreign")), 0)
+	if len(h.promptTrees) == 0 || h.promptTrees[0] != res.Path {
+		t.Errorf("prompted trees %v, want %s", h.promptTrees, res.Path)
+	}
+}
+
+func TestAgentlessSessionGetsTheFullPromptWithItsCorrection(t *testing.T) {
+	w := newWaveRepo(t)
+	w.checks(noBadCheck)
+	w.plan(pkgDef{id: "A"})
+	h := newFakeHost("herdr")
+	n := 0
+	h.work = func(pid, dir string) {
+		n++
+		text := "good\n"
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if n == 1 {
+			// The agent is gone; the record stays.
+			text = "BAD\n"
+			h.sessions[pid].Terminal = ""
+		}
+		writeFile(t, filepath.Join(dir, "a.txt"), text)
+	}
+	ex := newFake(t, map[string][]round{"A": {result(delegated, nil)}})
+	_, code := w.runWithHost(ex, Deps{Host: h})
+	eq(t, "exit", code, 0)
+	correction := filepath.Join(w.waveDir, "corrections", "A.md")
+	want := [][]string{ex.calls[0].PromptFiles, append(append([]string{}, ex.calls[0].PromptFiles...), correction)}
+	eqJSON(t, "prompt files", h.promptFiles, want)
+	eq(t, "started", len(h.started), 1)
 }

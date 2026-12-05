@@ -242,6 +242,11 @@ func (r *runner) dispatch(pid string, promptFiles []string, noResume bool, kind 
 		}
 	}
 	if s != nil {
+		if s.Terminal == "" {
+			// No open agent (closed by ESCALATE or wave stop, or lost by the
+			// host): the fresh Claude needs the full prompt, not a correction.
+			promptFiles = r.freshFiles(pid, promptFiles)
+		}
 		// A live session already holds the contract and its code.
 		result = r.hostPrompt(pid, s, promptFiles, "")
 	} else {
@@ -280,13 +285,19 @@ func (r *runner) resumeGateRetire(pid string, s *host.Session, promptFiles []str
 	}
 	_ = r.host.Close(s, false)
 	r.emit("resume-retired", pid, map[string]any{"host": r.host.Name(), "context_tokens": tokens, "limit": limit})
+	return r.freshFiles(pid, promptFiles), true
+}
+
+// freshFiles is the prompt of a session with no open agent: the full
+// files, then each of promptFiles not already among them.
+func (r *runner) freshFiles(pid string, promptFiles []string) []string {
 	files := r.fullFiles(pid)
 	for _, f := range promptFiles {
 		if !containsStr(files, f) {
 			files = append(files, f)
 		}
 	}
-	return files, true
+	return files
 }
 
 // resumeGateSameTree reports whether a and b name one directory (macOS
@@ -374,6 +385,12 @@ type runnerError struct{ Kind, Msg string }
 
 // --- interactive host ---------------------------------------------------------------
 
+// hostSession is the registered host session of pid in this run's
+// repository. Every runner path reaches a registered session through it:
+// dispatch, refresh, await, hostClose, login and escalate. A session whose
+// tree lies in another repository is closed and its tree removed without
+// force (a tree holding uncollected work stays), so the caller starts a
+// fresh session in r.root instead of resuming one that cannot take this run.
 func (r *runner) hostSession(pid string) *host.Session {
 	if r.host == nil {
 		return nil
@@ -382,7 +399,20 @@ func (r *runner) hostSession(pid string) *host.Session {
 	if !ok {
 		return nil
 	}
-	return s
+	if isolate.SameRepo(s.Worktree, r.root) {
+		return s
+	}
+	_ = r.host.Close(s, false)
+	repo := s.Str("repo")
+	if repo == "" {
+		repo = s.Worktree
+	}
+	removed := "error"
+	if res, err := isolate.Remove(repo, r.task(pid), false, ""); err == nil {
+		removed = res.Status
+	}
+	r.emit("host-foreign", pid, map[string]any{"tree": s.Worktree, "repo": repo, "want": r.root, "removed": removed})
+	return nil
 }
 
 func (r *runner) hostResultPath(pid string) string {

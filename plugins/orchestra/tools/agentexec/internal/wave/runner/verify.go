@@ -207,6 +207,7 @@ func sortedJSON(v any) string { return marshal(v) }
 // network denials (so they are `net:` approvals) and parks it on a
 // `network` need until each is decided.
 func (r *runner) networkNeed(pid, answer string, hosts []map[string]any, tree string, executor *string) {
+	r.closeEscalated(pid)
 	if tree != "" {
 		_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Tree, p.Executor = &tree, executor })
 	}
@@ -228,7 +229,17 @@ func (r *runner) networkNeed(pid, answer string, hosts []map[string]any, tree st
 	r.need(pid, "network", marshal(map[string]any{"hosts": names, "answer": string(text)}))
 }
 
+// closeEscalated closes the hosted session of a package that is about to be
+// parked on an ESCALATE need: nothing resumes that pane.
+func (r *runner) closeEscalated(pid string) {
+	if s := r.hostSession(pid); s != nil {
+		_ = r.host.Close(s, false)
+		r.emit("host-closed", pid, map[string]any{"reason": "escalate"})
+	}
+}
+
 func (r *runner) escalateNeed(pid, answer string) {
+	r.closeEscalated(pid)
 	detail := answer
 	if carry, err := os.ReadFile(filepath.Join(r.stateDir, "carry", pid+".carry.md")); err == nil && len(carry) > 0 {
 		detail += "\n--- carry ---\n" + string(carry)

@@ -605,7 +605,19 @@ func (r *runner) modelCounts() map[string]int {
 	return counts
 }
 
+// shutdownHost ends the host session at the end of a run. A run a `wave stop`
+// ended first closes the sessions of the state's registered packages, since
+// keep_sessions would otherwise leave their panes open.
 func (r *runner) shutdownHost() {
+	if state.StopRequested(r.statePath) {
+		closed, warnings := CloseHostedSessions(r.stateDir)
+		if len(closed) > 0 {
+			r.emit("host-closed", "", map[string]any{"reason": "stop", "pkgs": closed})
+		}
+		for _, w := range warnings {
+			fmt.Fprintf(r.stderr, "agent-exec: wave: %s\n", w)
+		}
+	}
 	if r.host == nil {
 		return
 	}
