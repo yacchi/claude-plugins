@@ -83,6 +83,7 @@ claude plugin validate .
 |---|---|
 | `/setup` (`orchestra:setup`) | pi の有無を調べ、対話形式で `orchestra.yaml` を書く |
 | `/cleanup` (`orchestra:cleanup`) | リポジトリに残った orchestra の worktree とブランチを片付ける |
+| `/line` (`orchestra:line`) | 長時間の自律処理を Stacked PR の 1 本のラインで進める (仕分け、リポジトリごとに 1 担当、引き継ぎ、担当へのプロンプトに必ず入れる文、停滞の知らせへの対処) |
 
 ## 設定
 
@@ -151,7 +152,7 @@ Copilotのモデルはpiの`github-copilot/*`、ChatGPTサブスクリプショ�
 | `agents/orchestra-scout.md` | planner の予算管理された子エージェント。範囲を絞った読解の問い 1 件に答える |
 | `agents/orchestra-checker.md` | planner の予算管理された子エージェント。引用された file:line の根拠だけを確かめる |
 | `skills/run/` | 手順書本体と、必要なときに読む参考資料(`authoring`、`gates`、`isolation`、`config`、`programme`、`external-executors`、`poc-findings`) |
-| `skills/setup/`、`skills/cleanup/` | 付属のスキル |
+| `skills/setup/`、`skills/cleanup/`、`skills/line/` | 付属のスキル |
 | `tools/agent-exec` | `agent-exec` CLI の起動スクリプト。初回に `tools/agentexec/` をビルドし、保存したバイナリを実行します |
 | `tools/agentexec/` | `agent-exec` CLI(Go): route、dispatch、isolate、shelf、wave、status、telemetry、版を固定して管理する実行役バイナリ(pi と herdr)、herdr と Orca の対話ホストなど |
 | `hooks/` | ルーターの注入、ターン規模の検知、ワーカーの VCS・作業ツリー・lease の防護、Opus 汎用サブエージェントへの通知、worktree の後片付け、帯の表示、ボードへの書き込み |

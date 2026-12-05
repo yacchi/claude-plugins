@@ -31,6 +31,8 @@ You are the **instructor** — the main session, on an expensive model. This ski
 
 **Usage guard:** above `enforcement.usage_guard`% of the 5-hour window the hooks deny new agents (`Agent`, `Task`, `Workflow`). Finish the work in the main thread or wait for the reset; never work around the guard. The escape `[orchestra:allow-usage: <reason>]` is for a spawn the user asked for.
 
+**Stall watch:** every agent you spawn is watched from its spawn (`enforcement.stall`). A prompt from the orchestra stall watch means an agent's transcripts stopped changing: decide at once — `TaskStop` it and start a fresh agent from the handoff file it names, or, when it is legitimately busy, run the `agent-exec hook stall-ack` command it gives. An "is waiting on its own background work" notice is a deadline, not news: never just wait for the completion notice. Long autonomous lines: `orchestra:line`.
+
 You receive exactly one thing per task: a structured verdict.
 
 **Carve-outs from "Do NOT":** conversational or read-only replies, your own memory/scratch files, and unblocking actions a sandboxed subagent cannot perform itself (e.g. `git add` for an agent that can't write to `.git`). The express lane (§2) is the other one.

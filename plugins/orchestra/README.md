@@ -83,6 +83,7 @@ Companion skills:
 |---|---|
 | `/setup` (`orchestra:setup`) | Detect pi and write `orchestra.yaml` interactively |
 | `/cleanup` (`orchestra:cleanup`) | Reclaim leftover orchestra worktrees and branches in the repository |
+| `/line` (`orchestra:line`) | Run a long autonomous line of work as Stacked PRs: triage, one worker per repository, handoffs, the sentences every worker prompt carries, and what to do when the stall watch reports |
 
 ## Configuration
 
@@ -155,7 +156,7 @@ Log in to either provider with `agent-exec pi login --provider <id>` (Claude run
 | `agents/orchestra-scout.md` | Planner's budgeted child: answers one scoped reading question |
 | `agents/orchestra-checker.md` | Planner's budgeted child: checks only cited file:line evidence |
 | `skills/run/` | The playbook, plus on-demand references (`authoring`, `gates`, `isolation`, `config`, `programme`, `external-executors`, `poc-findings`) |
-| `skills/setup/`, `skills/cleanup/` | Companion skills |
+| `skills/setup/`, `skills/cleanup/`, `skills/line/` | Companion skills |
 | `tools/agent-exec` | Bootstrap for the `agent-exec` CLI: builds `tools/agentexec/` on first use and runs the cached binary |
 | `tools/agentexec/` | The `agent-exec` CLI (Go): route, dispatch, isolate, shelf, wave, status, telemetry, managed executor binaries (pinned pi and herdr), the herdr/Orca interactive hosts, … |
 | `hooks/` | Router injection, turn-size tripwire, worker VCS/tree/lease guards, Opus-generalist nudge, worktree cleanup, the band, and the board writer |
