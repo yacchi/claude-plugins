@@ -17,6 +17,7 @@ import { checkWorktreeLease, recordActivity, releaseLeases } from './guards/work
 import { hudAgentSpawn, hudTurnComplete, register as registerHud } from './hud.ts'
 import { progressSessionStart } from './progress.tsx'
 import { cleanupWorktrees } from './lifecycle/cleanup-worktrees.ts'
+import { ensureStallTimer, recordSpawn, sessionWatched, spawnRecorded, type StallActs, stallTick } from './lifecycle/stall-watch.ts'
 import { type WorkerCall, workerCall } from './lib/agents.ts'
 import { agentExec } from './lib/config.ts'
 import { checkDependencyEdit } from './lib/dependency-edit.ts'
@@ -70,6 +71,7 @@ const ioOf = ($: EngineInterface): Io => ({
             case 'ORCHESTRA_OPUS_NUDGE': return $.env.get('ORCHESTRA_OPUS_NUDGE')
             case 'ORCHESTRA_RESUME_GUARD': return $.env.get('ORCHESTRA_RESUME_GUARD')
             case 'ORCHESTRA_SESSION_CLEANUP': return $.env.get('ORCHESTRA_SESSION_CLEANUP')
+            case 'ORCHESTRA_STALL_GUARD': return $.env.get('ORCHESTRA_STALL_GUARD')
             case 'ORCHESTRA_TEST_GUARD': return $.env.get('ORCHESTRA_TEST_GUARD')
             case 'ORCHESTRA_TREE_GUARD': return $.env.get('ORCHESTRA_TREE_GUARD')
             case 'ORCHESTRA_TURN_GUARD': return $.env.get('ORCHESTRA_TURN_GUARD')
@@ -99,24 +101,100 @@ const ioOf = ($: EngineInterface): Io => ({
             return ''
         }
     },
-    agents: async () => (await $.agent.list()).map(a => ({ id: a.id, type: a.type, status: a.status, parentId: a.parentId, name: a.name })),
+    agents: async () => (await $.agent.list()).map(a => ({ id: a.id, type: a.type, status: a.status, parentId: a.parentId, name: a.name, cwd: a.cwd })),
     rateLimits: async () => ((await $.session.usage()).rateLimits ?? []).map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt })),
 })
 
+// The stall watch's acts, built from `$` (lifecycle/stall-watch.ts): the
+// instructor is told by a prompt that enters a running turn at its next step
+// or starts one, the person by their own notification channel.
+const stallActsOf = ($: EngineInterface): StallActs => ({
+    submit: async text => {
+        await $.prompt.submit({ text, wait: false })
+    },
+    // PushNotification reaches the person's phone when Remote Control is on;
+    // the terminal's own notification is the fallback when it sent nothing.
+    // Each attempt leaves one dim transcript line, so a person can see later
+    // whether and how they were told.
+    notify: async text => {
+        let why = ''
+        try {
+            const r = await $.tool.call({ tool: 'PushNotification', message: text.slice(0, 200), status: 'proactive' } as never) as { result?: { pushSent?: boolean, localSent?: boolean, disabledReason?: string }, deny?: string }
+            if (r.result?.pushSent === true || r.result?.localSent === true) {
+                $.ui.log(`orchestra stall watch: notified the person (PushNotification${r.result.pushSent === true ? ', push' : ', local'})`)
+
+                return true
+            }
+            why = r.deny ?? r.result?.disabledReason ?? 'not sent'
+        } catch (err) {
+            why = String(err)
+        }
+        const sent = await $.ui.notify(text, { title: 'orchestra stall watch' })
+        $.ui.log(`orchestra stall watch: PushNotification ${why.slice(0, 120)}; terminal notification ${sent.isSent ? `sent (${sent.channel})` : `not sent (${sent.reason})`}`)
+
+        return sent.isSent === true
+    },
+    toast: text => $.ui.toast(text, { timeoutMs: 15000 }),
+    watched: () => stallHere($),
+    records: async () => {
+        const io = ioOf($)
+
+        return spawnRecorded(async () => verdictOf(io, await io.sessionId().catch(() => '')))
+    },
+})
+
+// Whether the stall watch runs in this session (lifecycle/stall-watch.ts).
+const stallHere = async ($: EngineInterface): Promise<boolean> => {
+    const io = ioOf($)
+
+    return sessionWatched(
+        async () => (await $.session.surfaces()).length,
+        async () => verdictOf(io, await io.sessionId().catch(() => '')),
+    )
+}
+
+// Starts the stall watch's timer (lifecycle/stall-watch.ts).
+const startStallWatch = ($: EngineInterface): void => {
+    ensureStallTimer((ms, fn) => $.clock.every(ms, fn), () => {
+        void stallTick(ioOf($), stallActsOf($)).catch(() => undefined)
+    })
+}
+
 export const register: Register = (on, options) => {
-    // The plugin's one unmatched session.start hook: the progress pane's command.
+    // The plugin's one unmatched session.start hook: the progress pane's
+    // command, and the stall watch's timer.
     on('session.start', async ($, e, next) => {
         if (options.hud !== false) {
             await progressSessionStart($)
+        }
+        try {
+            startStallWatch($)
+        } catch {
+            // the watch never breaks a hook
         }
 
         return next(e)
     }).catch(($, e, next) => next(e))
 
-    // The plugin's one agent.spawn hook: the HUD tracks its agents.
+    // The plugin's one agent.spawn hook: the HUD tracks its agents, and every
+    // agent the main loop spawns goes in the stall ledger once it has started
+    // (not awaited: the spawn's answer is never held up).
     on('agent.spawn', async ($, e, next) => {
         const result = await next(e)
         hudAgentSpawn($, e, result)
+        if (result.agentId) {
+            const agentId = result.agentId
+            const io = ioOf($)
+            void recordSpawn(io, async () => verdictOf(io, await io.sessionId().catch(() => '')), {
+                parentAgentId: e.parentAgentId,
+                subagentType: e.subagentType,
+                description: e.description,
+                prompt: e.prompt,
+                background: e.background,
+                isTeammate: e.isTeammate,
+                workflow: e.workflow,
+            }, agentId).catch(() => undefined)
+        }
 
         return result
     }).catch(($, e, next) => next(e))
@@ -129,6 +207,11 @@ export const register: Register = (on, options) => {
             // every main-loop turn and returns at once when it already runs;
             // never awaited, so a slow agent-exec never holds up the turn.
             void ensureWatcher(io).catch(() => undefined)
+            try {
+                startStallWatch($)
+            } catch {
+                // the watch never breaks a hook
+            }
             const sessionId = await io.sessionId().catch(() => '')
             noteTurn(sessionId, e.turnId)
             if (sessionId && !stamped.has(sessionId)) {
