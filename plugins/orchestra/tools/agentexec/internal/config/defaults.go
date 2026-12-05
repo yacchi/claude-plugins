@@ -379,6 +379,7 @@ func Defaults() map[string]any {
 			"fanout", obj("children", int64(6), "concurrent", int64(2), "scout_requests", int64(15), "checker_requests", int64(8), "writer_requests", int64(40)),
 			"resume_max_tokens", int64(200000),
 			"resume_max_tokens_by_model", obj("haiku", int64(100000)),
+			"stall", obj("minutes", int64(20), "waiting_minutes", int64(10), "escalate_minutes", int64(15), "notify_after_handoffs", int64(2)),
 		),
 		"cooldown", obj(
 			"enabled", true,

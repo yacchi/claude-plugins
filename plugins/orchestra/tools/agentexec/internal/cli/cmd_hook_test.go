@@ -578,3 +578,126 @@ func TestHookContextNamesHandoffFile(t *testing.T) {
 		t.Errorf("without --agent: output %q; want handoff null", out)
 	}
 }
+
+func TestHookStallRegisterWritesNothingWhileTheWatchIsOff(t *testing.T) {
+	hookEnvIsolate(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	// whatever the shell running the tests exports
+	t.Setenv("ORCHESTRA_STALL_GUARD", "")
+	t.Setenv("ORCHESTRA_ENFORCEMENT", "")
+	for _, env := range []string{"ORCHESTRA_STALL_GUARD", "ORCHESTRA_ENFORCEMENT"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, "off")
+			out, code := hookCmdRun(t, "", "hook", "stall-register", "--session", "s1", "--agent", "a1")
+			if code != 0 || strings.TrimSpace(out) != `{"off":true}` {
+				t.Fatalf("code %d, out %q", code, out)
+			}
+			if _, err := os.Stat(filepath.Join(state, "claude-orchestra", "stall", "s1.json")); !os.IsNotExist(err) {
+				t.Fatalf("a ledger was written while the watch is off: %v", err)
+			}
+		})
+	}
+	// on again: the same call writes the ledger
+	out, code := hookCmdRun(t, "", "hook", "stall-register", "--session", "s1", "--agent", "a1")
+	if code != 0 || !strings.Contains(out, `"agent":"a1"`) {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(state, "claude-orchestra", "stall", "s1.json")); err != nil {
+		t.Fatalf("no ledger once on: %v", err)
+	}
+}
+
+func TestHookStallCheckTouchKeepsTheTimeAndEndsNobody(t *testing.T) {
+	hookEnvIsolate(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("ORCHESTRA_STALL_GUARD", "")
+	t.Setenv("ORCHESTRA_ENFORCEMENT", "")
+	ledger := filepath.Join(state, "claude-orchestra", "stall", "s1.json")
+	// registered long enough ago that a real check with no agents listed would end it
+	if _, code := hookCmdRun(t, "", "hook", "stall-register", "--session", "s1", "--agent", "a1"); code != 0 {
+		t.Fatalf("register code %d", code)
+	}
+	data, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l map[string]any
+	if err := json.Unmarshal(data, &l); err != nil {
+		t.Fatal(err)
+	}
+	entries := l["entries"].([]any)
+	entries[0].(map[string]any)["started_at"] = time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
+	data, _ = json.Marshal(l)
+	if err := os.WriteFile(ledger, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := hookCmdRun(t, "", "hook", "stall-check", "--session", "s1", "--touch")
+	if code != 0 || !strings.Contains(out, `"watching":0`) || strings.Contains(out, "reason") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	data, _ = os.ReadFile(ledger)
+	var after struct {
+		CheckedAt *time.Time `json:"checked_at"`
+		Entries   []struct {
+			Ended bool `json:"ended"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.CheckedAt == nil || time.Since(*after.CheckedAt) > time.Minute || after.Entries[0].Ended {
+		t.Fatalf("ledger after a touch: %s", data)
+	}
+}
+
+func TestHookStallCheckTouchWritesNothingWhileTheWatchIsOff(t *testing.T) {
+	hookEnvIsolate(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("ORCHESTRA_STALL_GUARD", "")
+	t.Setenv("ORCHESTRA_ENFORCEMENT", "")
+	if _, code := hookCmdRun(t, "", "hook", "stall-register", "--session", "s1", "--agent", "a1"); code != 0 {
+		t.Fatalf("register code %d", code)
+	}
+	ledger := filepath.Join(state, "claude-orchestra", "stall", "s1.json")
+	before, _ := os.ReadFile(ledger)
+	t.Setenv("ORCHESTRA_STALL_GUARD", "off")
+	out, code := hookCmdRun(t, "", "hook", "stall-check", "--session", "s1", "--touch")
+	if code != 0 || !strings.Contains(out, `"off":true`) {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	if after, _ := os.ReadFile(ledger); string(after) != string(before) {
+		t.Fatalf("the ledger was written while the watch is off:\n%s", after)
+	}
+}
+
+func TestHookStallWritesNothingWhenTheConfigurationTurnsItOff(t *testing.T) {
+	hookEnvIsolate(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("ORCHESTRA_STALL_GUARD", "")
+	t.Setenv("ORCHESTRA_ENFORCEMENT", "")
+	// a ledger from before the watch was turned off
+	if _, code := hookCmdRun(t, "", "hook", "stall-register", "--session", "s1", "--agent", "a1"); code != 0 {
+		t.Fatalf("register code %d", code)
+	}
+	ledger := filepath.Join(state, "claude-orchestra", "stall", "s1.json")
+	before, _ := os.ReadFile(ledger)
+	// the module never sees this switch: only agent-exec reads the configuration
+	hookEnvWriteFile(t, filepath.Join(os.Getenv("ORCHESTRA_CONFIG_ROOT"), ".claude", "orchestra.yaml"),
+		"enforcement:\n  stall: \"off\"\n")
+	for _, args := range [][]string{
+		{"hook", "stall-register", "--session", "s1", "--agent", "a2"},
+		{"hook", "stall-check", "--session", "s1", "--touch"},
+	} {
+		out, code := hookCmdRun(t, "", args...)
+		if code != 0 || !strings.Contains(out, `"off":true`) {
+			t.Fatalf("%v: code %d, out %q", args, code, out)
+		}
+	}
+	if after, _ := os.ReadFile(ledger); string(after) != string(before) {
+		t.Fatalf("the ledger was written while the watch is off:\n%s", after)
+	}
+}

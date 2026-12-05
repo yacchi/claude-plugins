@@ -271,3 +271,49 @@ func isFile(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir()
 }
+
+// SubagentsDir is the first existing <root>/<project>/<sessionID>/subagents
+// directory, where Claude Code writes every subagent transcript of the
+// session (agent-<id>.jsonl) and its spawn record (agent-<id>.meta.json),
+// nested agents included. ok is false when none exists or the id is malformed.
+func SubagentsDir(roots []string, sessionID string) (string, bool) {
+	if !validID(sessionID) {
+		return "", false
+	}
+	for _, root := range roots {
+		for _, project := range projectDirs(root) {
+			dir := filepath.Join(root, project, sessionID, "subagents")
+			if isDir(dir) {
+				return dir, true
+			}
+		}
+	}
+	return "", false
+}
+
+// LastCwd is the "cwd" of the last line of the transcript at path that has
+// one: the directory the agent last worked in (its worktree, when it was
+// given one). "" when no line has it or the file cannot be read.
+func LastCwd(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	cwd := ""
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(line) > 0 && bytes.Contains(line, []byte(`"cwd"`)) {
+			var entry struct {
+				Cwd string `json:"cwd"`
+			}
+			if json.Unmarshal(line, &entry) == nil && entry.Cwd != "" {
+				cwd = entry.Cwd
+			}
+		}
+		if err != nil {
+			return cwd
+		}
+	}
+}
