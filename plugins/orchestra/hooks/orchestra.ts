@@ -14,7 +14,8 @@ import { checkWorkerTests } from './guards/worker-tests.ts'
 import { checkWorkerTree } from './guards/worker-tree.ts'
 import { checkWorkerVcs } from './guards/worker-vcs.ts'
 import { checkWorktreeLease, recordActivity, releaseLeases } from './guards/worktree-lease.ts'
-import { hudTurnComplete, register as registerHud } from './hud.ts'
+import { hudAgentSpawn, hudTurnComplete, register as registerHud } from './hud.ts'
+import { progressSessionStart } from './progress.tsx'
 import { cleanupWorktrees } from './lifecycle/cleanup-worktrees.ts'
 import { type WorkerCall, workerCall } from './lib/agents.ts'
 import { agentExec } from './lib/config.ts'
@@ -103,6 +104,23 @@ const ioOf = ($: EngineInterface): Io => ({
 })
 
 export const register: Register = (on, options) => {
+    // The plugin's one unmatched session.start hook: the progress pane's command.
+    on('session.start', async ($, e, next) => {
+        if (options.hud !== false) {
+            await progressSessionStart($)
+        }
+
+        return next(e)
+    }).catch(($, e, next) => next(e))
+
+    // The plugin's one agent.spawn hook: the HUD tracks its agents.
+    on('agent.spawn', async ($, e, next) => {
+        const result = await next(e)
+        hudAgentSpawn($, e, result)
+
+        return result
+    }).catch(($, e, next) => next(e))
+
     // The main loop's turns key the turn-size nudge.
     on('turn.start', async ($, e, next) => {
         if (!e.agentId) {
