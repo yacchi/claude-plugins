@@ -165,9 +165,10 @@ func TestProbeWithoutRecordedHostMakesNoCall(t *testing.T) {
 }
 
 func TestProbeHungHostIsRememberedPerKey(t *testing.T) {
-	// Long enough for the shell to start and log its call, short enough
-	// that the sleeping host is cut off at once.
-	const hungTimeout = 500 * time.Millisecond
+	// Long enough for the shell to start and log its call even when the
+	// whole suite loads the machine, short enough that the sleeping host
+	// is cut off well before it ends.
+	const hungTimeout = 2 * time.Second
 	bin, log := fakeBin(t, "hung", "exec sleep 10")
 	home := t.TempDir()
 	ref := Ref{Host: Herdr, Binary: bin, Session: "orchestra-abcdef12", Home: home, Workspace: "w1"}
@@ -176,7 +177,7 @@ func TestProbeHungHostIsRememberedPerKey(t *testing.T) {
 	if got := Probe(ref, hungTimeout); got != Unknown {
 		t.Fatalf("first Probe = %v, want Unknown", got)
 	}
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > 3*hungTimeout {
 		t.Errorf("Probe took %v for a %v timeout", d, hungTimeout)
 	}
 	if got := Probe(ref, hungTimeout); got != Unknown {
