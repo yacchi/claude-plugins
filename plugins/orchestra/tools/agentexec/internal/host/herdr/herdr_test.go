@@ -3,6 +3,7 @@ package herdr
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -166,6 +167,39 @@ func TestShutdownKeepsTheServerWhileSessionsAwaitResume(t *testing.T) {
 	}
 }
 
+func TestShutdownStopsAKeptServerOnceItsWorkspacesAreClosed(t *testing.T) {
+	e := newEnv(t)
+	e.scenario(map[string]any{}, true)
+	x := e.executor("")
+	s := e.mustStart(x, "a")
+	_ = x.Close(s, false)
+	x.Shutdown()
+	if !e.has("server stop") {
+		t.Error("a kept record with no open workspace kept the server running")
+	}
+}
+
+func TestClosingAnAgentUsesTheHerdrSessionRecordedInIt(t *testing.T) {
+	e := newEnv(t)
+	e.scenario(map[string]any{"running": true}, true)
+	x := e.executor("")
+	s := e.mustStart(x, "a")
+	s.Set("herdr_session", "orchestra-other00")
+	_ = x.Close(s, false)
+	closes := e.callsOf("workspace close")
+	if len(closes) != 1 || closes[0].Argv[1] != "orchestra-other00" {
+		t.Fatalf("workspace close calls %v", closes)
+	}
+	// a record without a session falls back to this executor's own session
+	b := e.mustStart(x, "b")
+	b.Set("herdr_session", "")
+	_ = x.Close(b, false)
+	closes = e.callsOf("workspace close")
+	if len(closes) != 2 || closes[1].Argv[1] != session {
+		t.Errorf("workspace close calls %v", closes)
+	}
+}
+
 func TestShutdownStopsAnAttachedServerOnceNoWorkspaceIsLeft(t *testing.T) {
 	e := newEnv(t)
 	e.scenario(map[string]any{"running": true}, true)
@@ -195,22 +229,33 @@ func TestShutdownStopsAnAttachedServerOnceNoWorkspaceIsLeft(t *testing.T) {
 	}
 }
 
-func TestRemovingATreeClosesTheWorkspaceRecordedInIt(t *testing.T) {
+func TestRemovingATreeKeepsAnOpenWorkspaceAndClearsAGoneOne(t *testing.T) {
 	e := newEnv(t)
 	e.scenario(map[string]any{"running": true}, true)
 	s := e.mustStart(e.executor(""), "a")
-	// a removal that knows nothing about herdr (sweep, the SessionEnd hook)
+	// the hosted workspace is open, so the tree is in use even when forced
 	res, err := isolate.Remove(e.repo, "pkg-a", true, "")
+	if err != nil || res.Status != "busy" ||
+		res.Reason != "in use: the hosted worker in herdr workspace "+s.Str("workspace")+" (session "+session+") is still open" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(e.callsOf("workspace close")) != 0 {
+		t.Error("a removal closed a workspace it found in use")
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Fatalf("the tree of an open workspace was removed: %v", err)
+	}
+	// the workspace goes away behind orchestra's back
+	closeCmd := exec.Command(fakeBin, "--session", session, "workspace", "close", s.Str("workspace"))
+	if out, err := closeCmd.CombinedOutput(); err != nil {
+		t.Fatalf("close workspace: %v\n%s", err, out)
+	}
+	res, err = isolate.Remove(e.repo, "pkg-a", true, "")
 	if err != nil || res.Status != "removed" || res.Warning != "" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	closes := e.callsOf("workspace close")
-	if len(closes) != 1 || closes[0].Argv[4] != s.Str("workspace") || closes[0].Argv[1] != session ||
-		closes[0].Env["XDG_CONFIG_HOME"] != e.home {
-		t.Errorf("workspace close calls %v", closes)
-	}
-	if !e.has("server stop") {
-		t.Error("the server was left running with no workspace in it")
+	if _, err := os.Stat(res.Path); !os.IsNotExist(err) {
+		t.Errorf("the tree of a gone workspace was left behind: %v", err)
 	}
 }
 

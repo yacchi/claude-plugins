@@ -68,18 +68,22 @@ func readHostSession(wt string) (hostref.Ref, bool) {
 	return ref, true
 }
 
-// closeHostSession closes the hosted session recorded in the tree at path,
-// right before the tree is deleted. "" when there was none or it closed;
-// otherwise why not, for the removal to report (the record then stays, so
-// a removal that fails after this can retry).
-func closeHostSession(path string) string {
+// CloseHostSession closes the hosted session recorded in the tree at path
+// (orchestra-host.json in its git dir) through hostref.Close within
+// hostCloseTimeout, then forgets the record and the worker's stamps
+// (ClearHostSession). closed is true when the tree recorded a session and
+// hostref.Close returned "" (closed, or already gone as hostref judges it).
+// It is false with "" when the tree records none, and false with the
+// reason when the session could not be closed (the record stays, so a
+// later call can retry). It never blocks or fails otherwise.
+func CloseHostSession(path string) (closed bool, warning string) {
 	ref, ok := readHostSession(path)
 	if !ok {
-		return ""
+		return false, ""
 	}
 	if warning := hostref.Close(ref, hostCloseTimeout); warning != "" {
-		return warning
+		return false, warning
 	}
 	_ = ClearHostSession(path)
-	return ""
+	return true, ""
 }

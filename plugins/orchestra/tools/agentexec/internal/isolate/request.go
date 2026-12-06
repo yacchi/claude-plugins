@@ -92,6 +92,22 @@ func RepoCommon(root string) (string, error) {
 	return paths.RealPath(dir), nil
 }
 
+// SameRepo reports whether a and b, each any path inside a checkout or one
+// of its linked worktrees, belong to one repository: both RepoCommon calls
+// succeed and return the same path. Any error is false. Two clones of one
+// project are different repositories.
+func SameRepo(a, b string) bool {
+	ca, err := RepoCommon(a)
+	if err != nil {
+		return false
+	}
+	cb, err := RepoCommon(b)
+	if err != nil {
+		return false
+	}
+	return ca != "" && ca == cb
+}
+
 // AssemblyAlive reports whether the assembly is still on disk with its role
 // marker. An assembly that is gone or lost its marker no longer keeps its
 // request open.

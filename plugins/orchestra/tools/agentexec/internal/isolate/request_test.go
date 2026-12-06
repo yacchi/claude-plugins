@@ -235,3 +235,24 @@ func TestRepoCommonIsSharedByWorktrees(t *testing.T) {
 		t.Fatalf("RepoCommon: repo %q, worktree %q; want both %q", fromRepo, fromTree, filepath.Join(repo, ".git"))
 	}
 }
+
+func TestSameRepo(t *testing.T) {
+	repo := newRepo(t)
+	other := newRepo(t)
+	asm := create(t, repo, "same", "")
+	if !SameRepo(repo, asm) {
+		t.Error("SameRepo(checkout, its linked worktree) = false; want true")
+	}
+	if SameRepo(repo, other) {
+		t.Error("SameRepo(two separate repositories) = true; want false")
+	}
+	if SameRepo(repo, filepath.Join(repo, "no-such-dir")) {
+		t.Error("SameRepo(checkout, nonexistent path) = true; want false")
+	}
+	if SameRepo(repo, filepath.Join(t.TempDir(), "missing")) {
+		t.Error("SameRepo(checkout, non-repository path) = true; want false")
+	}
+	if SameRepo(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "missing")) {
+		t.Error("SameRepo(two non-repository paths) = true; want false")
+	}
+}

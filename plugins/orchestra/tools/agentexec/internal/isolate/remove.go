@@ -381,7 +381,7 @@ func Remove(root, task string, force bool, session string) (RemoveResult, error)
 			return RemoveResult{Status: "dirty", Task: task, Path: wt.Path, Files: files, Reason: reason}, nil
 		}
 	}
-	warning := closeHostSession(wt.Path)
+	_, warning := CloseHostSession(wt.Path)
 	removed, reason := discard(resolved, wt.Path, wt.Branch)
 	if !removed {
 		return RemoveResult{Status: "error", Task: task, Reason: reason}, nil

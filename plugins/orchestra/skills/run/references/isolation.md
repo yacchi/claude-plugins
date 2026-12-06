@@ -74,19 +74,30 @@ exits 1 like a worktree error.
 
 The gate reads anything it cannot verify as uncollected: a diff that errors, or a
 missing baseline marker, keeps the tree (`--force` discards). A tree with
-children is never removed, not even with `--force`: `isolate remove` and `sweep` report it `has-children` and list the children. Sweep and the session cleanup work bottom-up, so leaves go first and free their parents in the same pass. Past that, the gate follows the role. A work tree must be collected (as before). An integration tree must have been merged into its assembly at its current tip, or hold no commit past its baseline. An assembly must have been landed at its current tip, or hold no commit past its baseline. Then only uncommitted edits keep it. An integration tree with no parent (made before trees had parents, or by `isolate integrate` alone) has no assembly to merge into and is kept until `--force`. A tree in use is
-`busy`, not removed: a fresh writer lease (`worktree_lease_window`, default 120 s),
-a fresh activity stamp (`orchestra-activity.json`, written by the hook on every Bash
-call made inside a linked worktree, readers included; released at the agent's
+children is never removed, not even with `--force`: `isolate remove` and `sweep` report it `has-children` and list the children. Sweep and the session cleanup work bottom-up, so leaves go first and free their parents in the same pass. Past that, the gate follows the role. A work tree must be collected (as before). An integration tree must have been merged into its assembly at its current tip, or hold no commit past its baseline. An assembly must have been landed at its current tip, or hold no commit past its baseline. Then only uncommitted edits keep it. An integration tree with no parent (made before trees had parents, or by `isolate integrate` alone) has no assembly to merge into and is kept until `--force`. A tree in use is `busy`, not removed. A tree that records a hosted session
+(`orchestra-host.json` in its git dir) is judged by its host first: the host is
+asked (herdr `workspace list`, Orca `terminal read`) with a 2 s limit, and a host
+that timed out is not asked again for 30 s. An open pane makes the tree `busy`
+with the reason `in use: the hosted worker in herdr workspace <Workspace> (session
+<Session>) is still open` (Orca: `in use: the hosted worker in Orca terminal
+<Terminal> is still open`), whatever the age of its stamps; `--force` does not
+change that. A gone pane ignores the lease and activity stamps, because the worker
+that wrote them is gone; only a running `isolate integrate` still makes the tree
+`busy`. The stamps decide only when the tree has no host record or its host cannot
+tell: a fresh writer lease (`worktree_lease_window`, default 120 s), a fresh
+activity stamp (`orchestra-activity.json`, written by the hook on every Bash call
+made inside a linked worktree, readers included; released at the agent's
 SubagentStop, else `ORCHESTRA_ACTIVITY_WINDOW`, default 600 s), or an `isolate
 integrate` holding its lock. Background processes and CLI executors outside the
-hooks leave no stamp — finish such work before sweeping. Closing a hosted worker's session (herdr `workspace close`, Orca `terminal close`) clears its host record, its lease and its activity stamp in one step, because the worker that wrote them is gone; a close that failed keeps all three. At the end of a done run with no needs, pending or blocked packages, the wave runner first collects every integrated package tree that still exists (`isolate collect`) and clears its activity stamp, so a read such as `cmp` in it no longer holds the end-of-run merge at `has-children`; a fresh writer lease still keeps its tree. Removal renames the tree aside,
+hooks leave no stamp — finish such work before sweeping. The wave releases the
+panes nobody will resume (after an ESCALATE answer, and on `wave stop`), so those
+trees do not stay `busy`. Closing a hosted worker's session (herdr `workspace close`, Orca `terminal close`) clears its host record, its lease and its activity stamp in one step, because the worker that wrote them is gone; a close that failed keeps all three, unless the Orca terminal is already gone. At the end of a done run with no needs, pending or blocked packages, the wave runner first collects every integrated package tree that still exists (`isolate collect`) and clears its activity stamp, so a read such as `cmp` in it no longer holds the end-of-run merge at `has-children`; a fresh writer lease still keeps its tree. Removal renames the tree aside,
 prunes its record, then hands the renamed copy to a detached `rm -rf` and returns
 without waiting for it, so a failure leaves either the intact tree at its path or a
 `.<name>.orchestra-removing-*` leftover that the next sweep deletes — never a
 half-deleted tree that git no longer knows. Before the rename, a hosted worker
 session the herdr or Orca host recorded in the tree (`orchestra-host.json` in its
-git dir, cleared with the tree's lease and activity stamp when the host closes the session itself) is closed — herdr:
+git dir, cleared with the tree's lease and activity stamp when the host closes the session itself) is closed when its pane is gone or its host cannot tell (an open pane makes the removal `busy` instead, `--force` included) — herdr:
 `workspace close` in that `orchestra-*` session under orchestra's herdr home, then
 `server stop` once no workspace is left in it; Orca: `terminal close --tab` —
 best effort within 5 s. A close that fails is reported as `warning` on the

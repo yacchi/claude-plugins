@@ -209,7 +209,7 @@ func Refresh(root, task, onto, session string) (RefreshResult, error) {
 	// The patch is the safety net now: bypass the collected gate and remove
 	// the old worktree and branch outright, closing a hosted session in it
 	// first. The slot is released before Create takes its own.
-	res.Warning = closeHostSession(wt.Path)
+	_, res.Warning = CloseHostSession(wt.Path)
 	release := HoldHeavy("git worktree remove")
 	_, err = gitx.Run(resolved, "worktree", "remove", wt.Path, "--force")
 	release()
