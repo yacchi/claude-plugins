@@ -33,7 +33,7 @@ loaded does not count. EXPRESS work never becomes a workflow, even with
 ultracode on. Without an opt-in: ONE-task ORCHESTRATED work → say in one line
 you hand it to a delegate, then spawn a single `orchestra-delegate`. More than
 one task (a second delegate for the same prompt, planner, wave, Workflow) →
-reply in one line asking the user to type `/orchestra:run <the request>` or add
+reply in one line asking the user to type `/orchestra:run <the actual request>` (full line, in backticks, so the hook offers it as the prompt-box suggestion) or add
 "workflow" to the request, then stop. A hook enforces this: without an opt-in it
 allows one `orchestra-delegate` per user prompt and denies the other orchestra
 agents, and generic ones once `orchestra:run` is loaded this turn, until the

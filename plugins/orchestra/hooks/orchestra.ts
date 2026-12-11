@@ -5,7 +5,7 @@ import { checkLand } from './guards/land.ts'
 import { checkLaunch } from './guards/launch.ts'
 import { checkLightClass } from './guards/light-class.ts'
 import { checkOpusGeneralist } from './guards/opus-generalist.ts'
-import { checkOptIn, noteAnswer, noteSkill, noteUserPrompt } from './guards/opt-in.ts'
+import { checkOptIn, noteAnswer, noteSkill, noteUserPrompt, pendingSuggestion } from './guards/opt-in.ts'
 import { checkResume } from './guards/resume.ts'
 import { checkUsage, usageAdvice } from './guards/usage.ts'
 import { checkWaveWatcher, WAVE_WATCHER, waveWatcherContext } from './guards/wave-watcher.ts'
@@ -153,6 +153,29 @@ const stallHere = async ($: EngineInterface): Promise<boolean> => {
     )
 }
 
+// The opt-in ask's command line is offered in the prompt box once, and offered
+// again once after this delay when the box was busy (guards/opt-in.ts).
+const SUGGEST_RETRY_MS = 1500
+
+// Offers the pending `/orchestra:run` line in the prompt box (guards/opt-in.ts).
+// Never throws: a failed offer is simply not shown.
+const suggestAfterAnswer = async ($: EngineInterface, sessionId: string, retry: boolean): Promise<void> => {
+    try {
+        const text = await pendingSuggestion(ioOf($), sessionId)
+        if (text === undefined) {
+            return
+        }
+        const { isShown } = await $.prompt.suggest({ text })
+        if (!isShown && retry) {
+            $.clock.after(SUGGEST_RETRY_MS, () => {
+                void suggestAfterAnswer($, sessionId, false).catch(() => undefined)
+            })
+        }
+    } catch {
+        // the suggestion never breaks a hook
+    }
+}
+
 // Starts the stall watch's timer (lifecycle/stall-watch.ts).
 const startStallWatch = ($: EngineInterface): void => {
     ensureStallTimer((ms, fn) => $.clock.every(ms, fn), () => {
@@ -246,6 +269,19 @@ export const register: Register = (on, options) => {
     // passes on unchanged.
     on('prompt.submit', async ($, e, next) => {
         noteUserPrompt(await ioOf($).sessionId().catch(() => ''), e)
+
+        return next(e)
+    }).catch(($, e, next) => next(e))
+
+    // The engine's own after-turn guess is replaced by the pending `/orchestra:run`
+    // line; a plugin's proposal (ours included) passes through unchanged.
+    on('prompt.suggest', async ($, e, next) => {
+        if (e.origin.kind === 'suggestion') {
+            const text = await pendingSuggestion(ioOf($), await ioOf($).sessionId().catch(() => ''))
+            if (text !== undefined) {
+                return next({ ...e, text })
+            }
+        }
 
         return next(e)
     }).catch(($, e, next) => next(e))
@@ -464,7 +500,10 @@ export const register: Register = (on, options) => {
             await releaseLeases(io, e.agentId)
             void writeHandoff(io, await io.sessionId().catch(() => ''), e.agentId, String(e.answer ?? '')).catch(() => undefined)
         } else {
-            noteAnswer(await io.sessionId().catch(() => ''), String(e.answer ?? ''))
+            const sessionId = await io.sessionId().catch(() => '')
+            noteAnswer(sessionId, String(e.answer ?? ''))
+            // Not awaited: the turn's end is never held up by the offer.
+            void suggestAfterAnswer($, sessionId, true).catch(() => undefined)
         }
         hudTurnComplete($, e)
 
