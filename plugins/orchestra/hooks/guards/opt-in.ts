@@ -50,6 +50,9 @@ type OptInState = {
     delegateAt?: number,
     skillTurn?: string,
     scanned: boolean,
+    // The command line the main loop's last answer asked the user to type
+    // (`/orchestra:run <request>`), offered in the prompt box until the next prompt.
+    suggest?: string,
 }
 
 const optInStates = new Map<string, OptInState>()
@@ -81,6 +84,7 @@ export const noteUserPrompt = (sessionId: string, e: unknown): void => {
         }
         const s = optInState(sessionId)
         s.prompts++
+        s.suggest = undefined
         const command = String(optInRecord(input.command).name ?? '')
         const text = String(input.text ?? '')
         if (RUN_COMMANDS.has(command) || OPT_IN_TEXT.some(re => re.test(text))) {
@@ -99,12 +103,62 @@ export const noteSkill = (sessionId: string, skill: string, turnId: string | und
     }
 }
 
+const SUGGEST_MAX = 300
+const PLACEHOLDER = /^<[^<>]*>$/
+
+// The first `/orchestra:run <request>` in an answer, as the one line to offer:
+// backticks stripped, cut at the first newline, capped in length. A request
+// that is empty or only a placeholder (`<the request>`) offers nothing.
+const suggestionOf = (answer: string): string | undefined => {
+    const m = /\/orchestra:run(?:[ \t]+([^\n`]*))?/.exec(answer)
+    const request = (m?.[1] ?? '').trim().slice(0, SUGGEST_MAX).trim()
+    if (request === '' || PLACEHOLDER.test(request)) {
+        return undefined
+    }
+
+    return `/orchestra:run ${request}`
+}
+
 // The main loop's final answer asked the user to type `/orchestra:run`: that
-// is the one ask.
+// is the one ask. The line it asks for becomes the pending suggestion; a later
+// answer without a valid ask clears it.
 export const noteAnswer = (sessionId: string, answer: string): void => {
-    if (sessionId && answer.includes('/orchestra:run')) {
+    if (sessionId) {
         const s = optInState(sessionId)
-        s.askedAt ??= s.prompts
+        if (answer.includes('/orchestra:run')) {
+            s.askedAt ??= s.prompts
+        }
+        s.suggest = suggestionOf(answer)
+    }
+}
+
+// Whether the enforcement switches (ORCHESTRA_ENFORCEMENT, enforcement.opt_in)
+// or the session's model verdict (cheap, worker) waive the opt-in.
+const optInWaived = async (io: Io, sessionId: string): Promise<boolean> => {
+    if (await io.env('ORCHESTRA_ENFORCEMENT') === 'off') {
+        return true
+    }
+    const verdict = await verdictOf(io, sessionId)
+    if (verdict === 'cheap' || verdict === 'worker') {
+        return true
+    }
+    const lookup = await loadEnforcement(io, sessionId)
+
+    return lookup.kind === 'ok' && isOff(lookup.enforcement.opt_in)
+}
+
+// The pending suggestion, when it should be offered: the session has one, the
+// user has not opted in, and no switch or verdict waives the opt-in. Fails open.
+export const pendingSuggestion = async (io: Io, sessionId: string): Promise<string | undefined> => {
+    try {
+        const s = sessionId ? optInStates.get(sessionId) : undefined
+        if (!s?.suggest || s.optedIn || await optInWaived(io, sessionId)) {
+            return undefined
+        }
+
+        return s.suggest
+    } catch {
+        return undefined
     }
 }
 
@@ -128,8 +182,9 @@ const reason = (subagentType: string): string =>
     'orchestra: no opt-in for orchestrated work in this session — without an opt-in only ONE '
     + 'orchestra-delegate per user prompt may run (single-task work). '
     + `This spawn (${subagentType || 'a generic agent'}) needs more than that, so do not start it `
-    + 'or other orchestration agents yourself. Reply in one line asking the user to type '
-    + '`/orchestra:run <the request>` or add "workflow" to the request, then stop and wait. '
+    + 'or other orchestration agents yourself. Reply in one line asking the user to type the FULL line '
+    + 'with the actual request in backticks, e.g. `/orchestra:run <the actual request, in the user\'s language>`, '
+    + 'or add "workflow" to the request, then stop and wait. '
     + 'Once they answer, spawns are allowed whatever they said. '
     + 'Explore and Plan are never blocked.'
 
@@ -151,15 +206,7 @@ export const checkOptIn = async (
             || (GENERIC.has(bare) && s.skillTurn !== undefined && s.skillTurn === turnId)
         // The allows that need no config come first, so an unguarded call
         // (or one this module cannot judge) never asks agent-exec.
-        if (!guarded || s.prompts === 0 || await io.env('ORCHESTRA_ENFORCEMENT') === 'off') {
-            return undefined
-        }
-        const verdict = await verdictOf(io, sessionId)
-        if (verdict === 'cheap' || verdict === 'worker') {
-            return undefined
-        }
-        const lookup = await loadEnforcement(io, sessionId)
-        if (lookup.kind === 'ok' && isOff(lookup.enforcement.opt_in)) {
+        if (!guarded || s.prompts === 0 || await optInWaived(io, sessionId)) {
             return undefined
         }
         if (!s.optedIn && !s.scanned) {

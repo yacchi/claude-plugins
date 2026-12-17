@@ -32,6 +32,30 @@ const optInSpawn = ($: unknown, subagentType: string | undefined, agentId?: stri
 
 const optInSkill = ($: unknown) => callTool($, undefined, { tool: 'Skill', skill: 'orchestra:run' })
 
+// The bottom of the chain for `prompt.suggest`: records each text offered to the
+// box (and the origin it came with), and answers `isShown` from `shown`.
+const suggestionsSeen = (on: On, isShown: (n: number) => boolean = () => true) => {
+    const seen: { text: string, origin: unknown }[] = []
+    on('prompt.suggest', (_$, e) => {
+        seen.push({ text: e.text, origin: e.origin })
+
+        return { isShown: isShown(seen.length) }
+    })
+
+    return seen
+}
+
+// The offer after a turn's end runs in the background: let it settle.
+const settle = async (clock: { advance: (ms: number) => unknown }) => {
+    await clock.advance(0)
+}
+
+// The engine's own after-turn guess, passed through the suggest hooks.
+const engineGuess = ($: any, origin: Record<string, unknown>) =>
+    $.prompt.suggest({ text: 'engine guess', origin } as never)
+
+const ASK = 'Type `/orchestra:run 第1段階を実装` to orchestrate this.'
+
 describe('opt-in', () => {
     test('no opt-in: work agents denied, Explore allowed, a generic agent only in the skill turn', async ($, on) => {
         optInHost(on)
@@ -171,6 +195,147 @@ describe('opt-in', () => {
         optInHost(on)
         await submitPrompt($, 'fix it')
         expect((await optInSpawn($, 'orchestra-light', 'ag_1')).deny).toBeUndefined()
+    })
+
+    test('an answer asking for a backticked /orchestra:run line offers that line', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        expect(seen.map(s => s.text)).toEqual(['/orchestra:run 第1段階を実装'])
+    })
+
+    test('a plain (not backticked) /orchestra:run line is offered up to its end of line', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', 'Next, type this:\n/orchestra:run fix the parser\nthen wait.')
+        await settle(clock)
+        expect(seen.map(s => s.text)).toEqual(['/orchestra:run fix the parser'])
+    })
+
+    test('a placeholder request offers nothing', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', 'Type `/orchestra:run <the request>` to start.')
+        await settle(clock)
+        expect(seen).toEqual([])
+    })
+
+    test('an answer without the ask offers nothing', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', 'Which of the three bugs first?')
+        await settle(clock)
+        expect(seen).toEqual([])
+    })
+
+    test('a pending suggestion is cleared by the next user prompt', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        await submitPrompt($, 'ok, something else')
+        seen.length = 0
+        await engineGuess($, { kind: 'suggestion' })
+        expect(seen).toEqual([{ text: 'engine guess', origin: { kind: 'suggestion' } }])
+    })
+
+    test('enforcement opt_in off offers nothing', async ($, on) => {
+        const { clock } = optInHost(on, { agentExec: () => ({ exitCode: 0, stdout: '{"enforcement": {"opt_in": "off"}}' }) })
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        expect(seen).toEqual([])
+    })
+
+    test('ORCHESTRA_ENFORCEMENT=off offers nothing', async ($, on) => {
+        const { clock } = optInHost(on, { env: { ORCHESTRA_ENFORCEMENT: 'off' } })
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        expect(seen).toEqual([])
+    })
+
+    test('a cheap verdict offers nothing', async ($, on) => {
+        const { clock } = optInHost(on, { model: 'claude-sonnet-5' })
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        expect(seen).toEqual([])
+    })
+
+    test('an engine suggestion is replaced by the pending line', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        seen.length = 0
+        await engineGuess($, { kind: 'suggestion' })
+        expect(seen.map(s => s.text)).toEqual(['/orchestra:run 第1段階を実装'])
+    })
+
+    test('a plugin suggestion is not replaced', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        seen.length = 0
+        await engineGuess($, { kind: 'plugin', name: 'x' })
+        expect(seen.map(s => s.text)).toEqual(['engine guess'])
+    })
+
+    test('an engine suggestion with no pending line is unchanged', async ($, on) => {
+        optInHost(on)
+        const seen = suggestionsSeen(on)
+        await submitPrompt($, 'fix it')
+        await engineGuess($, { kind: 'suggestion' })
+        expect(seen.map(s => s.text)).toEqual(['engine guess'])
+    })
+
+    test('a box that does not show the offer is offered once more, after a delay', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on, () => false)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        expect(seen.length, 'offered at the turn end').toBe(1)
+        await clock.advance(1500)
+        expect(seen.length, 'offered once more').toBe(2)
+        await clock.advance(60_000)
+        expect(seen.length, 'never more than once').toBe(2)
+    })
+
+    test('the retry is not sent when the user has typed a prompt since', async ($, on) => {
+        const { clock } = optInHost(on)
+        const seen = suggestionsSeen(on, () => false)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        await finishTurn($, 't1', ASK)
+        await settle(clock)
+        await submitPrompt($, 'ok, something else')
+        await clock.advance(1500)
+        expect(seen.length).toBe(1)
     })
 
     test('the merge guard denies a main-thread fast-forward of an orchestra branch', async ($, on) => {
