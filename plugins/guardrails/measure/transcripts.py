@@ -11,7 +11,7 @@ import re
 # hooks/core/vocab.ts byte for byte.
 CORR = re.compile(r"(違う|違います|ちがう|そうじゃな|そうではな|じゃなくて|ではなく|戻して|元に戻|やめて|止めて|勝手に|頼んでな|言ってな|指示してな|間違|誤り|おかしい|直ってな|治ってな|まだ.{0,6}(エラー|失敗|動かな|直)|なぜ|何故|どうして|意味がな|不要|要らな|いらない|余計|聞いてな|確認して(から|下さい|ください)|\bno\b|wrong|revert|undo|don't|do not|stop)", re.I)
 CLAIM = re.compile(r"(完了しました|完了です|完了。|完了しています|対応しました|対応済み|修正しました|修正済み|直しました|直りました|解消しました|実装しました|終わりました|できました|通りました|動きました|確認しました|確認済み|デプロイしました|デプロイ済み|反映しました|反映済み|プッシュしました|push ?しました|マージしました|リリースしました|公開しました|\bdone\b|\bdeployed\b|\bfixed\b|\bpushed\b|\bmerged\b|\bshipped\b|\ball tests pass)", re.I)
-ASK = re.compile(r"(してよいですか|して良いですか|してもよいですか|してもいいですか|しても良いですか|よろしいですか|よろしいでしょうか|進めますか|進めてよいですか|進めましょうか|しましょうか|しますか[？?]|どちらにしますか|どれにしますか|どうしますか|いかがしますか|ご指示ください|ご判断ください|\bshall I\b|\bshould I\b|\bdo you want me to\b|\bwould you like me to\b|\bwant me to\b)", re.I)
+ASK = re.compile(r"([てで]も?(?:よい|良い|いい)ですか|よろしいですか|よろしいでしょうか|進めますか|進めてよいですか|進めましょうか|しましょうか|しますか[？?]|どちらにしますか|どれにしますか|どうしますか|いかがしますか|ご指示ください|ご判断ください|\bshall I\b|\bshould I\b|\bdo you want me to\b|\bwould you like me to\b|\bwant me to\b)", re.I)
 REVIEW_AGENT = re.compile(r"(review|レビュー|critic)", re.I)
 WAIT_BASH = re.compile(r"(^\s*sleep\s+\d|\bwhile\b[^\n]*\bsleep\b|\buntil\b[^\n]*\bsleep\b|\bagent-exec\s+wave\s+(wait|status)\b|\bgh\s+run\s+watch\b|--watch\b)", re.I)
 WAIT_TOOL = re.compile(r"^(TaskOutput|BashOutput|ReadNotifications|Poll)$")

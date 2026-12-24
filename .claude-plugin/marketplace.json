@@ -37,7 +37,7 @@
       "name": "guardrails",
       "source": "./plugins/guardrails",
       "description": "Session-wide guards for autonomous work, decided by code first and by at most one Haiku judgement per turn end, plus a local learned layer that absorbs confirmed false positives and misses, record-only candidate rules, and promotion of held entries to a local branch",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "category": "productivity",
       "tags": ["guardrails", "hooks", "autonomy", "verification"]
     },

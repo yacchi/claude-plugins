@@ -13,6 +13,10 @@ export type HistoryEvent =
     | { event: 'promote', branch: string, version: string, ids: readonly string[] }
 
 export const SNAPSHOT_TTL_MS = 300_000
+// Entries learned before a rule's question changed answer the old question, so they are not read any more.
+// permission: until v0.3.0 the judge fired on questions it had itself found unapproved, and the exceptions learned
+// from those false alarms also hide questions that need no answer.
+export const RELEARN_SINCE_MS: Readonly<Record<string, number>> = { permission: Date.UTC(2026, 11, 25) }
 export const LOCK_MS = 1_800_000          // covers one run: at most four 300 s CLI runs and one 120 s model call
 
 // The writers that also log applies, rollbacks, drops and stage changes need events wider than HistoryEvent.
@@ -57,13 +61,21 @@ export function invalidate(): void {
     snapshots.clear()
 }
 
+const isCurrent = (e: unknown): boolean => {
+    if (!isRecord(e) || typeof e.rule !== 'string' || typeof e.appliedMs !== 'number') {
+        return true
+    }
+
+    return !Object.hasOwn(RELEARN_SINCE_MS, e.rule) || e.appliedMs >= RELEARN_SINCE_MS[e.rule]!
+}
+
 async function readSnapshot(io: Io, dir: string | undefined): Promise<Snapshot> {
     try {
         if (dir === undefined) {
             return snapshotOf(undefined, PROMOTED)
         }
 
-        return snapshotOf(JSON.parse(await io.read(`${dir}/layer.json`)) as Layer, PROMOTED)
+        return snapshotOf(layerOf(JSON.parse(await io.read(`${dir}/layer.json`))), PROMOTED)
     } catch {
         return snapshotOf(undefined, PROMOTED)
     }
@@ -92,7 +104,7 @@ function layerOf(x: unknown): Layer {
         return EMPTY_LAYER
     }
 
-    return { version: 1, entries: x.entries as LearnedEntry[], stages: isRecord(x.stages) ? x.stages as Record<string, Stage> : {} }
+    return { version: 1, entries: (x.entries as LearnedEntry[]).filter(isCurrent), stages: isRecord(x.stages) ? x.stages as Record<string, Stage> : {} }
 }
 
 export async function readLayer(io: Io): Promise<Layer> {

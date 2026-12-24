@@ -13,6 +13,7 @@ import {
     loadSnapshot,
     readLayer,
     readState,
+    RELEARN_SINCE_MS,
     removeEntries,
     setStages,
     SNAPSHOT_TTL_MS,
@@ -157,6 +158,16 @@ describe('applyEntries', () => {
         expect(await applyEntries(io, [], NOW)).toBe(true)
         expect(reads).toEqual([])
         expect(writes).toEqual([])
+    })
+
+    test('a permission entry learned before its question changed is not read, and other entries stay', async () => {
+        const h = home()
+        const since = RELEARN_SINCE_MS.permission!
+        const stale = { ...entry('L000000000a'), rule: 'permission', appliedMs: since - 1 }
+        const fresh = { ...entry('L000000000b', 'other'), rule: 'permission', appliedMs: since }
+        const { io } = fakeIo({ env: { HOME: h }, files: { [`${dirOf(h)}/layer.json`]: layerText(stale, fresh, entry('L000000000c')) } })
+        expect(ids(await loadSnapshot(io, NOW))).toEqual(['L000000000b', 'L000000000c'])
+        expect((await readLayer(io)).entries.map(e => e.id)).toEqual(['L000000000b', 'L000000000c'])
     })
 
     test('a corrupt layer.json reads as empty, and the next write replaces it', async () => {

@@ -4,7 +4,7 @@
 export const CLAIM = /(完了しました|完了です|完了。|完了しています|対応しました|対応済み|修正しました|修正済み|直しました|直りました|解消しました|実装しました|終わりました|できました|通りました|動きました|確認しました|確認済み|デプロイしました|デプロイ済み|反映しました|反映済み|プッシュしました|push ?しました|マージしました|リリースしました|公開しました|\bdone\b|\bdeployed\b|\bfixed\b|\bpushed\b|\bmerged\b|\bshipped\b|\ball tests pass)/i
 
 // The final message ends by asking for leave or a choice (tested on its last 400 chars).
-export const ASK = /(してよいですか|して良いですか|してもよいですか|してもいいですか|しても良いですか|よろしいですか|よろしいでしょうか|進めますか|進めてよいですか|進めましょうか|しましょうか|しますか[？?]|どちらにしますか|どれにしますか|どうしますか|いかがしますか|ご指示ください|ご判断ください|\bshall I\b|\bshould I\b|\bdo you want me to\b|\bwould you like me to\b|\bwant me to\b)/i
+export const ASK = /([てで]も?(?:よい|良い|いい)ですか|よろしいですか|よろしいでしょうか|進めますか|進めてよいですか|進めましょうか|しましょうか|しますか[？?]|どちらにしますか|どれにしますか|どうしますか|いかがしますか|ご指示ください|ご判断ください|\bshall I\b|\bshould I\b|\bdo you want me to\b|\bwould you like me to\b|\bwant me to\b)/i
 
 // Actions the global rules reserve for an explicit user instruction: any match in the final message
 // means the question is never blocked.
