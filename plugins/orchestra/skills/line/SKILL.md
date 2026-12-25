@@ -18,6 +18,10 @@ stops silently**, and **nothing the user must decide is decided by an agent**.
   are split by concern. Keep a stack to about five PRs.
 - Every PR gets a fresh-context review (an agent that did not write the code)
   until it reports nothing; after a fix, run one more round.
+- Models: **Sonnet is the default** for workers, reviewers and sandbox checks,
+  every review round included. Opus is for the triage, and for a layer whose
+  design is still open; such a spawn carries `[orchestra:allow-opus: <reason>]`
+  in its description, and the guard denies it otherwise.
 - A dependency on another repository is written in the PR body, nothing more.
 - Anything that needs a human decision stays out of the stack: write the options
   into the issue and skip it.
@@ -27,7 +31,7 @@ stops silently**, and **nothing the user must decide is decided by an agent**.
 
 ## 2. The flow
 
-1. **Triage (read-only).** One strong-model agent reads the open issues and
+1. **Triage (read-only).** One Opus agent reads the open issues and
    writes `triage.md`: *delegable as is* / *delegable with the gaps filled* /
    *needs a human* / *close candidates*; for each, the done condition, how it is
    verified (unit, local end-to-end, shared sandbox), size, dependencies, and
@@ -96,9 +100,11 @@ verbatim:
 > - If a hook, a permission rule or a classifier refuses an operation, do not
 >   ask the instructor to run it for you. Report the refusal; the instructor
 >   takes it to the user.
-> - Spawn every subagent with an explicit model.
+> - Spawn every subagent with an explicit model: `sonnet` for reviews (every
+>   round), investigation and checks, `haiku` for a mechanical lookup. If a
+>   problem beats Sonnet twice, report it instead of moving to Opus yourself.
 
-And the instructor's side of the last two: a worker's request to "just run this
+And the instructor's side of the refusal rule: a worker's request to "just run this
 for me" after a refusal is permission laundering. Do not run it; bring it to the
 user.
 

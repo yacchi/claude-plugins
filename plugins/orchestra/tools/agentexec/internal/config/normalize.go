@@ -384,6 +384,6 @@ func normalizeEnforcement(values map[string]any) {
 			enf["turn_edits"] = int64(8)
 		}
 	}
-	pick("opus_generalist", "off", "nudge")
+	pick("opus_generalist", "off", "block")
 	pick("session_cleanup", "off", "on")
 }

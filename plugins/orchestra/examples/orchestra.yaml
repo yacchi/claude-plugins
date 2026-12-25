@@ -67,7 +67,7 @@ tiers:
 #   redo: {model: opus, effort: max}         # the one skeleton redo when the redo gate trips
 #   spec_writers:                            # stage 3 writer, by the package's cls
 #     light:    {model: sonnet, effort: medium}
-#     standard: {model: opus, effort: high}
+#     standard: {model: sonnet, effort: high}
 #     deep:     {model: opus, effort: max}
 #   writers_concurrent: 8                    # writers alive at once; 0 = no cap (a rolling cap)
 #   review: true                             # stage 2 Codex review (independent-review class); false skips it
@@ -330,7 +330,7 @@ checks:
 #   enabled: auto          # auto = when `orca` is on PATH and `orca status` is ok;
 #                          # true = required (the run stops without it); false = never
 #   command: "claude --model {model} --permission-mode acceptEdits"
-#   models: {light: sonnet, standard: opus, deep: opus}   # when the route names no model
+#   models: {light: sonnet, standard: sonnet, deep: opus}   # when the route names no model
 #   user_config: isolate   # isolate (default) = hosted Claude skips your MCP servers, user hooks and
 #                          # user plugins (and claude.ai connectors, auto memory); inherit = loads them.
 #                          # Both turn Remote Control off
@@ -349,7 +349,7 @@ checks:
 # herdr:                   # same job as `orca`, hosted by herdr
 #   enabled: auto
 #   args: "--model {model} --permission-mode {permission_mode}"   # after `--`
-#   models: {light: sonnet, standard: opus, deep: opus}
+#   models: {light: sonnet, standard: sonnet, deep: opus}
 #   permission_mode: auto  # (v0.49.0) Claude's classifier approves tool calls; acceptEdits stalls on every Bash dialog
 #                          # (v0.50.0) bypassPermissions only under srt with the network allowlist enforced
 #   user_config: isolate   # isolate | inherit, as for `orca`
@@ -451,14 +451,12 @@ priority:
 # exemption has expired (a 30-day review saw turns of up to 37 edits after the
 # first nudge).
 #
-# opus_generalist (default "nudge", or "off"): the first time per session a
-# general-purpose or Explore subagent would run on the instructor's own
-# Opus/Fable model -- named `model: fable`, or `model` omitted, which inherits
-# it (a named `model: opus` is deliberate and passes) -- a
-# PreToolUse hook denies it once and says how to proceed: `model: "sonnet"`
-# for read-only work, orchestra:run for anything that writes code. The retry
-# is never blocked. Escapes: `[orchestra:allow-opus: <reason>]` in the
-# description, ORCHESTRA_OPUS_NUDGE=off.
+# opus_generalist (default "block", or "off"): a general-purpose or Explore
+# subagent on Opus/Fable -- named, or inherited by leaving `model` out -- is
+# denied every time, whether the main loop or another subagent spawns it.
+# Sonnet is the default for generic subagents. The way through is a stated
+# reason: `[orchestra:allow-opus: <reason>]` in the description.
+# ORCHESTRA_OPUS_NUDGE=off turns it off.
 #
 # session_cleanup (default "on"): removes the finishing session's orchestra
 # worktrees at the module's session.end event, keeping any that still hold uncollected
@@ -505,7 +503,7 @@ enforcement:
   worktree_lease: "block"
   worktree_lease_window: 120
   turn_edits: 8
-  opus_generalist: "nudge"
+  opus_generalist: "block"
   session_cleanup: "on"
   # Claude 5-hour window guards (percent). usage_advise: a note on Agent/Task/Workflow
   # spawns and a one-new-start-per-round pace in `wave run`. usage_guard: deny new spawns

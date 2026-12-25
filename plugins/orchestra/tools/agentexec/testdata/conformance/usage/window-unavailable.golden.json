@@ -15,8 +15,8 @@
           "components": {},
           "estimated_micro_usd": 0,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [],
           "unpriced_sources": []
@@ -81,7 +81,7 @@
       ],
       "exit": 0,
       "stdout_shape": "text",
-      "stdout": "scope: window since=<TS> until=<TS>\nclaude   [unavailable] in=0 out=0 cached=0\n           note: no claude projects directory\npi       [unavailable] in=0 out=0 cached=0\n           note: telemetry disabled; no pi usage is recorded\ntotal                  in=0 out=0 cached=0\ncost     ~$0.0000  (nothing priced)\n         estimate from list prices as of 2026-09-25; claude = list price, pi = provider-reported\n"
+      "stdout": "scope: window since=<TS> until=<TS>\nclaude   [unavailable] in=0 out=0 cached=0\n           note: no claude projects directory\npi       [unavailable] in=0 out=0 cached=0\n           note: telemetry disabled; no pi usage is recorded\ntotal                  in=0 out=0 cached=0\ncost     ~$0.0000  (nothing priced)\n         estimate from list prices as of 2026-12-26; claude = list price, pi = provider-reported\n"
     }
   ]
 }
