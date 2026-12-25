@@ -51,8 +51,8 @@ type OptInState = {
     delegateAt?: number,
     skillTurn?: string,
     scanned: boolean,
-    // The command line the main loop's last answer asked the user to type
-    // (`/orchestra:run <request>`), offered in the prompt box until the next prompt.
+    // The command the main loop's last answer asked the user to type (a bare
+    // `/orchestra:run`), offered in the prompt box until the next prompt.
     suggest?: string,
 }
 
@@ -104,32 +104,21 @@ export const noteSkill = (sessionId: string, skill: string, turnId: string | und
     }
 }
 
-const SUGGEST_MAX = 300
-const PLACEHOLDER = /^<[^<>]*>$/
-
-// The first `/orchestra:run <request>` in an answer, as the one line to offer:
-// backticks stripped, cut at the first newline, capped in length. A request
-// that is empty or only a placeholder (`<the request>`) offers nothing.
-const suggestionOf = (answer: string): string | undefined => {
-    const m = /\/orchestra:run(?:[ \t]+([^\n`]*))?/.exec(answer)
-    const request = (m?.[1] ?? '').trim().slice(0, SUGGEST_MAX).trim()
-    if (request === '' || PLACEHOLDER.test(request)) {
-        return undefined
-    }
-
-    return `/orchestra:run ${request}`
-}
+// The command alone is the opt-in: the request is already in the conversation,
+// so the user never has to restate it. Arguments the answer wrote are dropped.
+const RUN_LINE = '/orchestra:run'
 
 // The main loop's final answer asked the user to type `/orchestra:run`: that
-// is the one ask. The line it asks for becomes the pending suggestion; a later
-// answer without a valid ask clears it.
+// is the one ask. The bare command becomes the pending suggestion; a later
+// answer without the ask clears it.
 export const noteAnswer = (sessionId: string, answer: string): void => {
     if (sessionId) {
         const s = optInState(sessionId)
-        if (answer.includes('/orchestra:run')) {
+        const asks = answer.includes(RUN_LINE)
+        if (asks) {
             s.askedAt ??= s.prompts
         }
-        s.suggest = suggestionOf(answer)
+        s.suggest = asks ? RUN_LINE : undefined
     }
 }
 
@@ -183,9 +172,9 @@ const reason = (subagentType: string): string =>
     'orchestra: no opt-in for orchestrated work in this session — without an opt-in only ONE '
     + 'orchestra-delegate per user prompt may run (single-task work). '
     + `This spawn (${subagentType || 'a generic agent'}) needs more than that, so do not start it `
-    + 'or other orchestration agents yourself. Reply in one line asking the user to type the FULL line '
-    + 'with the actual request in backticks, e.g. `/orchestra:run <the actual request, in the user\'s language>`, '
-    + 'or add "workflow" to the request, then stop and wait. '
+    + 'or other orchestration agents yourself. Reply in one line asking the user to type '
+    + '`/orchestra:run` alone, then stop and wait. Never ask them to add arguments or restate the request: '
+    + 'the command runs the request already in the conversation. '
     + 'Once they answer, spawns are allowed whatever they said. '
     + 'Explore and Plan are never blocked.'
 

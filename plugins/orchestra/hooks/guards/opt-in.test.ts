@@ -54,7 +54,7 @@ const settle = async (clock: { advance: (ms: number) => unknown }) => {
 const engineGuess = ($: any, origin: Record<string, unknown>) =>
     $.prompt.suggest({ text: 'engine guess', origin } as never)
 
-const ASK = 'Type `/orchestra:run 第1段階を実装` to orchestrate this.'
+const ASK = 'Type `/orchestra:run` to orchestrate this.'
 
 describe('opt-in', () => {
     test('no opt-in: work agents denied, Explore allowed, a generic agent only in the skill turn', async ($, on) => {
@@ -64,6 +64,7 @@ describe('opt-in', () => {
         const planner = await optInSpawn($, 'orchestra:orchestra-planner')
         expect(planner.deny).toContain('no opt-in for orchestrated work')
         expect(planner.deny).toContain('orchestra:orchestra-planner')
+        expect(planner.deny, 'asks for the bare command').toContain('`/orchestra:run` alone')
         expect((await optInSpawn($, 'orchestra-light')).deny, 'repeats within the turn').toBeDefined()
         expect((await optInSpawn($, 'Explore')).deny).toBeUndefined()
         expect((await optInSpawn($, 'general-purpose')).deny, 'generic before the skill').toBeUndefined()
@@ -83,6 +84,13 @@ describe('opt-in', () => {
         await submitPrompt($, 'and another thing')
         await beginTurn($, 't2')
         expect((await optInSpawn($, 'orchestra-deep')).deny, 'sticky').toBeUndefined()
+    })
+
+    test('a bare /orchestra:run opts in', async ($, on) => {
+        optInHost(on)
+        await submitPrompt($, '/orchestra:run', { command: { name: 'orchestra:run', args: '' } })
+        await beginTurn($, 't1')
+        expect((await optInSpawn($, 'orchestra:orchestra-planner')).deny).toBeUndefined()
     })
 
     test('asking for a workflow opts in', async ($, on) => {
@@ -197,34 +205,24 @@ describe('opt-in', () => {
         expect((await optInSpawn($, 'orchestra-light', 'ag_1')).deny).toBeUndefined()
     })
 
-    test('an answer asking for a backticked /orchestra:run line offers that line', async ($, on) => {
+    test('an answer asking for /orchestra:run offers the bare command', async ($, on) => {
         const { clock } = optInHost(on)
         const seen = suggestionsSeen(on)
         await submitPrompt($, 'fix it')
         await beginTurn($, 't1')
         await finishTurn($, 't1', ASK)
         await settle(clock)
-        expect(seen.map(s => s.text)).toEqual(['/orchestra:run 第1段階を実装'])
+        expect(seen.map(s => s.text)).toEqual(['/orchestra:run'])
     })
 
-    test('a plain (not backticked) /orchestra:run line is offered up to its end of line', async ($, on) => {
+    test('arguments the answer wrote are dropped from the offer', async ($, on) => {
         const { clock } = optInHost(on)
         const seen = suggestionsSeen(on)
         await submitPrompt($, 'fix it')
         await beginTurn($, 't1')
-        await finishTurn($, 't1', 'Next, type this:\n/orchestra:run fix the parser\nthen wait.')
+        await finishTurn($, 't1', 'Type `/orchestra:run fix the parser, then the lexer` to start.')
         await settle(clock)
-        expect(seen.map(s => s.text)).toEqual(['/orchestra:run fix the parser'])
-    })
-
-    test('a placeholder request offers nothing', async ($, on) => {
-        const { clock } = optInHost(on)
-        const seen = suggestionsSeen(on)
-        await submitPrompt($, 'fix it')
-        await beginTurn($, 't1')
-        await finishTurn($, 't1', 'Type `/orchestra:run <the request>` to start.')
-        await settle(clock)
-        expect(seen).toEqual([])
+        expect(seen.map(s => s.text)).toEqual(['/orchestra:run'])
     })
 
     test('an answer without the ask offers nothing', async ($, on) => {
@@ -289,7 +287,7 @@ describe('opt-in', () => {
         await settle(clock)
         seen.length = 0
         await engineGuess($, { kind: 'suggestion' })
-        expect(seen.map(s => s.text)).toEqual(['/orchestra:run 第1段階を実装'])
+        expect(seen.map(s => s.text)).toEqual(['/orchestra:run'])
     })
 
     test('a plugin suggestion is not replaced', async ($, on) => {
