@@ -304,7 +304,7 @@ func modelEffort(model, effort string) map[string]any {
 // int64, as the YAML and JSON loaders produce them.
 func Defaults() map[string]any {
 	claudeModels := func() map[string]any {
-		return obj("light", "sonnet", "standard", "opus", "deep", "opus")
+		return obj("light", "sonnet", "standard", "sonnet", "deep", "opus")
 	}
 	return obj(
 		"tools", obj(
@@ -335,7 +335,7 @@ func Defaults() map[string]any {
 			"redo", modelEffort("opus", "max"),
 			"spec_writers", obj(
 				"light", modelEffort("sonnet", "medium"),
-				"standard", modelEffort("opus", "high"),
+				"standard", modelEffort("sonnet", "high"),
 				"deep", modelEffort("opus", "max"),
 			),
 			"writers_concurrent", int64(8),
@@ -372,7 +372,7 @@ func Defaults() map[string]any {
 			"light_class", "off",
 			"worker_vcs", "block",
 			"turn_edits", int64(8),
-			"opus_generalist", "nudge",
+			"opus_generalist", "block",
 			"session_cleanup", "on",
 			"usage_guard", int64(95),
 			"usage_advise", int64(75),

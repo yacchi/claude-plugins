@@ -36,7 +36,7 @@
             "writer_requests": 40
           },
           "light_class": "block",
-          "opus_generalist": "nudge",
+          "opus_generalist": "block",
           "resume_max_tokens": 200000,
           "resume_max_tokens_by_model": {
             "haiku": 100000
@@ -95,7 +95,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "startup_timeout": 90,
@@ -144,7 +144,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "setup": "skip",
@@ -174,7 +174,7 @@
             },
             "standard": {
               "effort": "high",
-              "model": "opus"
+              "model": "sonnet"
             }
           },
           "writers_concurrent": 8
@@ -346,7 +346,7 @@
         },
         "enforcement": {
           "light_class": "off",
-          "opus_generalist": "nudge",
+          "opus_generalist": "block",
           "session_cleanup": "on",
           "turn_edits": 8,
           "worker_vcs": "block"
@@ -393,7 +393,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "startup_timeout": 90,
@@ -442,7 +442,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "setup": "skip",
@@ -472,7 +472,7 @@
             },
             "standard": {
               "effort": "high",
-              "model": "opus"
+              "model": "sonnet"
             }
           },
           "writers_concurrent": 8
@@ -651,7 +651,7 @@
             "writer_requests": 40
           },
           "light_class": "off",
-          "opus_generalist": "nudge",
+          "opus_generalist": "block",
           "resume_max_tokens": 200000,
           "resume_max_tokens_by_model": {
             "haiku": 100000
@@ -710,7 +710,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "startup_timeout": 90,
@@ -759,7 +759,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "setup": "skip",
@@ -789,7 +789,7 @@
             },
             "standard": {
               "effort": "high",
-              "model": "opus"
+              "model": "sonnet"
             }
           },
           "writers_concurrent": 8
@@ -968,7 +968,7 @@
             "writer_requests": 40
           },
           "light_class": "block",
-          "opus_generalist": "nudge",
+          "opus_generalist": "block",
           "resume_max_tokens": 200000,
           "resume_max_tokens_by_model": {
             "haiku": 100000
@@ -1027,7 +1027,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "startup_timeout": 90,
@@ -1076,7 +1076,7 @@
           "models": {
             "deep": "opus",
             "light": "sonnet",
-            "standard": "opus"
+            "standard": "sonnet"
           },
           "permission_mode": "auto",
           "setup": "skip",
@@ -1106,7 +1106,7 @@
             },
             "standard": {
               "effort": "high",
-              "model": "opus"
+              "model": "sonnet"
             }
           },
           "writers_concurrent": 8

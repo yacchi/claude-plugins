@@ -2,10 +2,10 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { callTool, fakeHost, freshSession, type HostOptions } from '../testing/host.ts'
 
-// General-purpose subagents on the instructor's own model (an omitted
-// `model` inherits it) were the largest avoidable cost. Pinned: one deny per
-// instructor session, never on the retry, and the carve-outs that keep it a
-// nudge.
+// Generic subagents on Opus/Fable were the largest avoidable cost, mostly
+// named `model: opus` by a worker for every review round. Pinned: named and
+// inherited alike, main loop and subagents alike, the retry included; only a
+// stated reason gets through.
 
 const host = (on: On, extra: Partial<HostOptions> = {}) => {
     const sessionId = freshSession()
@@ -22,54 +22,45 @@ const spawn = ($: unknown, args: Record<string, unknown>, agentId?: string) =>
 const generic = { subagent_type: 'general-purpose' }
 
 describe('opus-generalist', () => {
-    test('denies once per instructor session; the retry is never blocked', async ($, on) => {
-        const { sessionId } = host(on)
-        await begin($, sessionId, 'claude-opus-5')
-        const first = await spawn($, generic)
-        expect(first.deny).toContain('leaves `model` out, so it inherits')
-        expect((await spawn($, generic)).deny, 'the retry').toBeUndefined()
-        expect((await spawn($, { ...generic, model: 'opus' })).deny, 'one deny per session, full stop').toBeUndefined()
-    })
-
-    for (const args of [{ ...generic, model: 'fable' }, { model: 'claude-fable-5-1' }]) {
-        test(`instructor class: ${JSON.stringify(args)}`, async ($, on) => {
+    for (const args of [
+        generic,
+        { ...generic, model: 'opus' },
+        { model: 'claude-opus-5-6' },
+        { ...generic, model: 'fable' },
+        { ...generic, prompt: 'run agent-exec dispatch --class light ...' },
+    ]) {
+        test(`denied, retry and subagent spawns included: ${JSON.stringify(args)}`, async ($, on) => {
             const { sessionId } = host(on)
             await begin($, sessionId, 'claude-opus-5')
-            expect((await spawn($, args)).deny).toContain(`names \`model: ${args.model}\``)
+            expect((await spawn($, args)).deny).toContain('`model: "sonnet"`')
+            expect((await spawn($, args)).deny, 'the retry').toBeDefined()
+            expect((await spawn($, args, 'ag_1')).deny, 'a subagent\'s own spawn').toBeDefined()
         })
     }
 
-    test('carve-outs, and the marker does not spend the one deny', async ($, on) => {
+    test('the message says how the model was chosen', async ($, on) => {
+        const { sessionId } = host(on)
+        await begin($, sessionId, 'claude-opus-5')
+        expect((await spawn($, generic)).deny).toContain('leaves `model` out, so it inherits')
+        expect((await spawn($, { ...generic, model: 'opus' })).deny).toContain('names `model: opus`')
+        expect((await spawn($, { subagent_type: 'Explore' })).deny).toContain('`model: "haiku"` to locate')
+    })
+
+    test('cheap models, pinned agent types and a stated reason pass', async ($, on) => {
         const { sessionId } = host(on)
         await begin($, sessionId, 'claude-fable-5')
         const allowed: Record<string, unknown>[] = [
             { ...generic, model: 'sonnet' },
             { ...generic, model: 'haiku' },
-            { ...generic, model: 'opus' },
-            { model: 'claude-opus-5-5' },
             { subagent_type: 'Explore', model: 'haiku' },
             { subagent_type: 'Plan' },
             { subagent_type: 'orchestra:orchestra-deep' },
-            { ...generic, model: 'opus', prompt: '[orchestra:allow-opus: needs the deep model] audit' },
-            { ...generic, prompt: 'run agent-exec dispatch --class light ...' },
+            { ...generic, model: 'opus', description: '[orchestra:allow-opus: lock-free queue design]' },
         ]
         for (const args of allowed) {
             expect((await spawn($, args)).deny, JSON.stringify(args)).toBeUndefined()
         }
-        expect((await spawn($, generic, 'ag_1')).deny, 'a subagent\'s own spawns').toBeUndefined()
-        expect((await spawn($, generic)).deny, 'the one deny is still there').toBeDefined()
     })
-
-    for (const args of [{ subagent_type: 'Explore' }, { subagent_type: 'explore', model: 'fable' }]) {
-        test(`Explore inherits the session model too: ${JSON.stringify(args)}`, async ($, on) => {
-            const { sessionId } = host(on)
-            await begin($, sessionId, 'claude-opus-5')
-            const first = await spawn($, args)
-            expect(first.deny).toContain('this Explore subagent')
-            expect(first.deny).toContain('`model: "haiku"`')
-            expect((await spawn($, args)).deny, 'the retry').toBeUndefined()
-        })
-    }
 
     test('only instructor sessions', async ($, on) => {
         const { sessionId } = host(on)

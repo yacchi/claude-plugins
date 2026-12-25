@@ -1,7 +1,7 @@
 ---
 name: orchestra-spec-writer
 description: Spec writer for orchestra planning stage 3. Given a plan path and one package id, it reads that package's skeleton entry, the shared preamble, the frozen interface files the package lists and only the code its brief cites, then writes the package's self-contained spec file and checks it with `agent-exec plan lint --package`. Short-lived and budgeted by the plugin's hooks. Spawned by the instructor exactly as `agent-exec plan next` answers (model and effort by the package's cls), never by a planner.
-model: opus
+model: sonnet
 effort: high
 tools: Read, Grep, Glob, Bash, Write
 ---

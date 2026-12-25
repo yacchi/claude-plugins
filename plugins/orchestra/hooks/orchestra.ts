@@ -390,7 +390,7 @@ export const register: Register = (on, options) => {
             const deny = await checkUsage(io, tool, input, sessionId, e.agentId)
                 ?? await checkFanout(io, input, sessionId, e.agentId)
                 ?? await checkLightClass(io, input, sessionId)
-                ?? await checkOpusGeneralist(io, input, sessionId, e.agentId)
+                ?? await checkOpusGeneralist(io, input, sessionId)
                 ?? await checkOptIn(io, input, sessionId, e.agentId, turnOf(sessionId))
             if (deny) {
                 return { deny }

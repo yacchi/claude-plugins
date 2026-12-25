@@ -61,7 +61,7 @@ planning:
   redo: {model: opus, effort: max}           # the one skeleton redo when the redo gate trips
   spec_writers:                              # stage 3, by the package's cls
     light:    {model: sonnet, effort: medium}
-    standard: {model: opus, effort: high}
+    standard: {model: sonnet, effort: high}
     deep:     {model: opus, effort: max}
   writers_concurrent: 8                      # spec writers alive at once; 0 = no cap
   review: true                               # stage 2 Codex review (independent-review class); false skips it
@@ -292,7 +292,7 @@ To set this up interactively (detect whether pi is actually available in this en
 
 **`tiers`** overrides the model-class defaults of section 3. Each entry is either a model alias (or full model ID) string, which leaves the effort unset, or an object `{model, effort}` where `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`; any other key or effort value is a config error. `planner` is the exception: it is never route-resolved — the instructor spawns `orchestra:orchestra-planner` directly with this `{model, effort}` (default `{model: opus, effort: xhigh}`), and no `priority` or `external_executors` entry applies to it. The planner tier is the skeleton stage only: the planner writes `plan.json` and `preamble.md`, and `agent-exec plan next` hands each following step to the instructor, which spawns what it answers. The other entries are used whenever this skill — or `agent-exec route` — resolves a class/role to a Claude model: the `claude` candidate in `priority`, or any class/role with no external executor configured for it. When the winner is `claude`, `agent-exec route` returns `model`, `effort` and `agent_type` for it (`orchestra:orchestra-light` for `light` and `standard`, `orchestra:orchestra-deep` for `deep`, `orchestra:orchestra-review` for `review`, null for `independent-review`).
 
-**`planning`** configures the three planner stages. `redo` (`{model: opus, effort: max}`) is the model and effort of the one skeleton redo. `spec_writers` (`light: sonnet/medium`, `standard: opus/high`, `deep: opus/max`) sets the model and effort of each `orchestra:orchestra-spec-writer`, chosen by the package's `cls`. `writers_concurrent` (`8`) is a rolling cap on writers alive at once: a new writer starts when one returns; `0` means no cap. `review` (`true`) runs the stage 2 Codex review on the `independent-review` class; `false` skips it. `redo_when` holds the redo gate's thresholds: `structural_findings` (`1`), `deep_packages` (`3`) and `interface_users` (`5`); a threshold of `0` turns that trigger off. Validation runs at resolve time, so `config`, `doctor` and `route` all fail with a bad value: `planning.redo` and every `planning.spec_writers.<cls>` need both `model` (`opus`, `fable` or `sonnet`) and `effort` (`low` … `max`); classes are only `light`, `standard` and `deep`; counts are non-negative integers; `review` is a bool; unknown keys are errors. The gate trips only in round 1, and only when `planning.redo` is stronger than the round's tier (a different model, or a higher effort). It then sends the skeleton back once at `planning.redo`; round 2 is reviewed again and never redone. A review that cannot run (pi unavailable, `review: false`, no JSON answer, or over 45 minutes) is `skipped`, and the gate still weighs the deep and interface triggers. Escape hatches: `review: false`; a `redo_when` threshold of `0`; or setting `tiers.planner` as strong as `planning.redo`, which plans at max from the start.
+**`planning`** configures the three planner stages. `redo` (`{model: opus, effort: max}`) is the model and effort of the one skeleton redo. `spec_writers` (`light: sonnet/medium`, `standard: sonnet/high`, `deep: opus/max`) sets the model and effort of each `orchestra:orchestra-spec-writer`, chosen by the package's `cls`. `writers_concurrent` (`8`) is a rolling cap on writers alive at once: a new writer starts when one returns; `0` means no cap. `review` (`true`) runs the stage 2 Codex review on the `independent-review` class; `false` skips it. `redo_when` holds the redo gate's thresholds: `structural_findings` (`1`), `deep_packages` (`3`) and `interface_users` (`5`); a threshold of `0` turns that trigger off. Validation runs at resolve time, so `config`, `doctor` and `route` all fail with a bad value: `planning.redo` and every `planning.spec_writers.<cls>` need both `model` (`opus`, `fable` or `sonnet`) and `effort` (`low` … `max`); classes are only `light`, `standard` and `deep`; counts are non-negative integers; `review` is a bool; unknown keys are errors. The gate trips only in round 1, and only when `planning.redo` is stronger than the round's tier (a different model, or a higher effort). It then sends the skeleton back once at `planning.redo`; round 2 is reviewed again and never redone. A review that cannot run (pi unavailable, `review: false`, no JSON answer, or over 45 minutes) is `skipped`, and the gate still weighs the deep and interface triggers. Escape hatches: `review: false`; a `redo_when` threshold of `0`; or setting `tiers.planner` as strong as `planning.redo`, which plans at max from the start.
 
 **`external_executors`** declares non-Claude executors (pi, etc.) that may be woven into the pipeline. Only entries with `"enabled": true` are used. Two dispatch mechanisms:
 
@@ -538,7 +538,7 @@ orca:
   enabled: auto            # auto = use when `orca` is on PATH and `orca status` is ok;
                            # true = required (the run stops: "orca unavailable: <reason>"); false = never
   command: "claude --model {model} --permission-mode {permission_mode}"
-  models: {light: sonnet, standard: opus, deep: opus}   # used when the dispatch route's model is absent
+  models: {light: sonnet, standard: sonnet, deep: opus}   # used when the dispatch route's model is absent
   permission_mode: auto         # (v0.49.0 default) acceptEdits, auto, default, or plan; auto avoids most stalls
   user_config: isolate     # isolate | inherit; see the herdr notes below (same flags, appended to `command`)
   add_dirs: []             # extra paths; ~ expands and relative paths are repo-relative
@@ -632,7 +632,7 @@ interactive_host: auto     # auto | herdr | orca | none
 herdr:
   enabled: auto            # auto | true | false, same meaning as orca.enabled
   args: "--model {model} --permission-mode {permission_mode}"   # native claude args, after `--`
-  models: {light: sonnet, standard: opus, deep: opus}
+  models: {light: sonnet, standard: sonnet, deep: opus}
   permission_mode: auto    # (v0.49.0) Claude's classifier approves tool calls; acceptEdits would stall on every Bash dialog
   user_config: isolate     # isolate | inherit; isolate keeps the user's MCP servers, hooks and plugins out of the worker
   auto_trust: true         # (v0.49.0) only for worktrees orchestra created, under a sandboxed server

@@ -140,7 +140,7 @@ func resolved(t *testing.T, js string) *config.Resolved {
 
 func TestMergeConfigKeepsDefaultsUnderNullAndMergesModels(t *testing.T) {
 	c := MergeConfig(resolved(t, `{"orca": {"models": {"light": "haiku"}, "task_timeout": null, "enabled": "no"}}`), "orca")
-	if c.Model("light") != "haiku" || c.Model("standard") != "opus" || c.Model("review") != "" {
+	if c.Model("light") != "haiku" || c.Model("standard") != "sonnet" || c.Model("review") != "" {
 		t.Error("models", c.Model("light"), c.Model("standard"))
 	}
 	if c.Settings().TaskTimeout != 3600*time.Second || c.Enabled != TriFalse {

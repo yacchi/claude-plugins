@@ -13,13 +13,13 @@
       "stdout": {
         "cost": {
           "components": {
-            "claude": 6020741,
+            "claude": 6020737,
             "pi": 0
           },
-          "estimated_micro_usd": 6020741,
+          "estimated_micro_usd": 6020737,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [
             "claude",
@@ -91,7 +91,7 @@
               }
             },
             "cost": {
-              "micro_usd": 6020741,
+              "micro_usd": 6020737,
               "models": {
                 "claude-haiku-4-5-20251001": {
                   "cache_read": 0,
@@ -114,13 +114,13 @@
                   "cache_write_1h": 0,
                   "cache_write_5m": 10,
                   "fresh_input": 52,
-                  "micro_usd": 877,
+                  "micro_usd": 873,
                   "output": 74
                 }
               },
               "price_list": {
-                "as_of": "2026-09-25",
-                "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+                "as_of": "2026-12-26",
+                "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
               },
               "unpriced_models": {
                 "claude-mystery-9": 13
@@ -177,13 +177,13 @@
       "stdout": {
         "cost": {
           "components": {
-            "claude": 6020741,
+            "claude": 6020737,
             "pi": 0
           },
-          "estimated_micro_usd": 6020741,
+          "estimated_micro_usd": 6020737,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [
             "claude",
@@ -255,7 +255,7 @@
               }
             },
             "cost": {
-              "micro_usd": 6020741,
+              "micro_usd": 6020737,
               "models": {
                 "claude-haiku-4-5-20251001": {
                   "cache_read": 0,
@@ -278,13 +278,13 @@
                   "cache_write_1h": 0,
                   "cache_write_5m": 10,
                   "fresh_input": 52,
-                  "micro_usd": 877,
+                  "micro_usd": 873,
                   "output": 74
                 }
               },
               "price_list": {
-                "as_of": "2026-09-25",
-                "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+                "as_of": "2026-12-26",
+                "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
               },
               "unpriced_models": {
                 "claude-mystery-9": 13
@@ -340,13 +340,13 @@
       "stdout": {
         "cost": {
           "components": {
-            "claude": 14309,
+            "claude": 14307,
             "pi": 0
           },
-          "estimated_micro_usd": 14309,
+          "estimated_micro_usd": 14307,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [
             "claude",
@@ -392,7 +392,7 @@
               }
             },
             "cost": {
-              "micro_usd": 14309,
+              "micro_usd": 14307,
               "models": {
                 "claude-opus-5-5": {
                   "cache_read": 700,
@@ -407,13 +407,13 @@
                   "cache_write_1h": 0,
                   "cache_write_5m": 0,
                   "fresh_input": 11,
-                  "micro_usd": 145,
+                  "micro_usd": 143,
                   "output": 12
                 }
               },
               "price_list": {
-                "as_of": "2026-09-25",
-                "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+                "as_of": "2026-12-26",
+                "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
               },
               "unpriced_models": {}
             },
@@ -467,13 +467,13 @@
       "stdout": {
         "cost": {
           "components": {
-            "claude": 6020741,
+            "claude": 6020737,
             "pi": 0
           },
-          "estimated_micro_usd": 6020741,
+          "estimated_micro_usd": 6020737,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [
             "claude",
@@ -545,7 +545,7 @@
               }
             },
             "cost": {
-              "micro_usd": 6020741,
+              "micro_usd": 6020737,
               "models": {
                 "claude-haiku-4-5-20251001": {
                   "cache_read": 0,
@@ -568,13 +568,13 @@
                   "cache_write_1h": 0,
                   "cache_write_5m": 10,
                   "fresh_input": 52,
-                  "micro_usd": 877,
+                  "micro_usd": 873,
                   "output": 74
                 }
               },
               "price_list": {
-                "as_of": "2026-09-25",
-                "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+                "as_of": "2026-12-26",
+                "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
               },
               "unpriced_models": {
                 "claude-mystery-9": 13
@@ -630,13 +630,13 @@
       "stdout": {
         "cost": {
           "components": {
-            "claude": 6020741,
+            "claude": 6020737,
             "pi": 0
           },
-          "estimated_micro_usd": 6020741,
+          "estimated_micro_usd": 6020737,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [
             "claude",
@@ -708,7 +708,7 @@
               }
             },
             "cost": {
-              "micro_usd": 6020741,
+              "micro_usd": 6020737,
               "models": {
                 "claude-haiku-4-5-20251001": {
                   "cache_read": 0,
@@ -731,13 +731,13 @@
                   "cache_write_1h": 0,
                   "cache_write_5m": 10,
                   "fresh_input": 52,
-                  "micro_usd": 877,
+                  "micro_usd": 873,
                   "output": 74
                 }
               },
               "price_list": {
-                "as_of": "2026-09-25",
-                "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+                "as_of": "2026-12-26",
+                "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
               },
               "unpriced_models": {
                 "claude-mystery-9": 13

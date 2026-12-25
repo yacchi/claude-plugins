@@ -16,8 +16,8 @@
           },
           "estimated_micro_usd": 0,
           "price_list": {
-            "as_of": "2026-09-25",
-            "source": "Anthropic first-party API list prices (claude-api skill, cached 2026-09-25); cache write = 1.25x (5m) / 2x (1h) of input"
+            "as_of": "2026-12-26",
+            "source": "Anthropic first-party API list prices (platform.claude.com models overview, 2026-12-26); cache write = 1.25x (5m) / 2x (1h) of input"
           },
           "priced_sources": [
             "pi"
@@ -82,7 +82,7 @@
       ],
       "exit": 0,
       "stdout_shape": "text",
-      "stdout": "scope: window since=<TS> until=<TS>\nclaude   [empty]       in=0 out=0 cached=0\npi       [ok]          in=12 out=23 cached=33\n           cost: $0.000000\ntotal                  in=12 out=23 cached=33\ncost     ~$0.0000  (pi=$0.0000)\n         estimate from list prices as of 2026-09-25; claude = list price, pi = provider-reported\n"
+      "stdout": "scope: window since=<TS> until=<TS>\nclaude   [empty]       in=0 out=0 cached=0\npi       [ok]          in=12 out=23 cached=33\n           cost: $0.000000\ntotal                  in=12 out=23 cached=33\ncost     ~$0.0000  (pi=$0.0000)\n         estimate from list prices as of 2026-12-26; claude = list price, pi = provider-reported\n"
     }
   ]
 }
