@@ -1,11 +1,14 @@
 // Regression guard for the plugin's pipeline workflow (workflows/pipeline.js):
 // runs it with stubbed Workflow globals and checks the args refusal, the meta
-// literal, the size gate, the concurrent probe author, the ownership pre-check,
-// the delegate branch for Claude and agent-dispatch winners, and the run-end
-// relay. No dependencies.
+// literal, the size gate (removed keys and the non-waivable fields), the
+// machine gate (quoting, red and green paths, retries, the give-up rules), the
+// review after a green gate, the correction packet, the delegate branch for
+// Claude and agent-dispatch winners, and the run-end relay. No dependencies.
 //
 //   node plugins/orchestra/skills/run/references/template-harness/harness.mjs
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -15,29 +18,31 @@ const body = source.replace(/^export const meta/m, 'const meta')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const script = new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'args', body)
 
-const tick = () => new Promise(r => setTimeout(r, 0))
+// Gate replies, as the last stdout line of `agent-exec gate` would carry them.
+const green = () => ({ status: 'pass', findings: [], seconds: 1, reason: '' })
+const red = family => ({
+  status: 'fail', seconds: 1, reason: '',
+  findings: [{ id: 'f-' + family, family, case: 'c', expected: 'e', actual: 'a', cites: 'Reference A' }],
+})
+const gateError = reason => ({ status: 'error', findings: [], seconds: 0.1, reason })
+const running = () => ({ status: 'running', findings: [], seconds: 150, reason: '' })
 
-// One stubbed run. `events` records agent() starts/ends in order; `probe`
-// is what the probe author returns (null = failed author); `diffs` are the
-// `isolate diff` file lists per pre-check hop, in order ('garbled' = an
-// unparsable relay reply; past the end = only owned files).
-async function run(tasks, { probe = 'ok', diffs = [], dispatchWait, ...rest } = {}) {
-  let diffHop = 0
-  const events = []
+// One stubbed run. `gates` are gate replies in order (past the end: green);
+// `reviews` are review verdicts in order (past the end: a pass). `calls`
+// records every agent() call with its label, prompt and options.
+async function run(tasks, { gates = [], reviews = [], dispatchWait, ...rest } = {}) {
+  let gateHop = 0
+  let reviewHop = 0
   const calls = []
   const logs = []
   const agent = async (prompt, opts) => {
     const label = opts.label || ''
     calls.push({ label, prompt, opts })
-    events.push('start:' + label)
     let out
     if (opts.agentType === 'orchestra:orchestra-relay') {
-      // Round-1 wait hops take a few ticks so a concurrent start is observable.
-      for (let i = 0; i < 3; i++) await tick()
-      if (prompt.includes('isolate diff')) {
-        const files = diffHop < diffs.length ? diffs[diffHop] : ['src/a.js', 'test/a.test.js']
-        diffHop++
-        out = files === 'garbled' ? 'sorry, I could not run that' : JSON.stringify({ status: 'ok', files })
+      if (prompt.includes('agent-exec gate ')) {
+        out = JSON.stringify(gateHop < gates.length ? gates[gateHop] : green())
+        gateHop++
       } else if (prompt.includes('write-file')) {
         out = JSON.stringify({ status: 'ok' })
       } else {
@@ -45,16 +50,12 @@ async function run(tasks, { probe = 'ok', diffs = [], dispatchWait, ...rest } = 
           ? JSON.stringify(dispatchWait || { status: 'ok', answer: 'done', isolation: { isolate: true, path: '/wt/' + label } })
           : JSON.stringify({ status: 'detached' })
       }
-    } else if (opts.schema && opts.schema.required.includes('files')) {
-      // Slower than the round-1 start hop, so it must overlap round 1.
-      for (let i = 0; i < 5; i++) await tick()
-      out = probe === 'ok' ? { files: ['/probes/t1/test/a_probe.test.js'], mistakes: ['off-by-one'] } : null
-    } else if (opts.schema) {
-      out = { pass: true, summary: 'ok' }
+    } else if (opts.agentType === 'orchestra:orchestra-review') {
+      out = reviewHop < reviews.length ? reviews[reviewHop] : { pass: true, summary: 'ok' }
+      reviewHop++
     } else {
       out = 'swept'
     }
-    events.push('end:' + label)
     return out
   }
   const pipeline = async (items, fn) => Promise.all(items.map(fn))
@@ -64,12 +65,20 @@ async function run(tasks, { probe = 'ok', diffs = [], dispatchWait, ...rest } = 
   const out = await script(agent, pipeline, parallel, m => logs.push(m), args)
   // A completed run returns {results, runEnd}; a failed size gate returns its own object.
   const result = out && Array.isArray(out.results) ? out.results : out
-  return { result, events, calls, logs }
+  return { result, calls, logs }
 }
+
+// The labels of the steps a run took, in order. A dispatch shows as its work
+// label (its start hop is labelled `<work>-dispatch-start`, its waits are dropped);
+// the run-end cleanup is not a step of the task.
+const steps = calls => calls
+  .map(c => c.label.replace(/-dispatch-start$/, ''))
+  .filter(l => !/-dispatch-wait$/.test(l) && l !== 'cleanup')
 
 const base = id => ({
   id, cls: 'light', dispatchToken: 'tok-' + id, workerPromptFile: '/c/' + id + '.md',
-  workerPrompt: 'contract', verifierPrompt: 'probe for: off-by-one', probeDir: '/probes/' + id,
+  workerPrompt: 'contract', reviewBrief: 'intent: A; budget: 2 s; policies: none',
+  verification: 'node test.js', correctionPromptFile: '/c/' + id + '-fix.md',
   files_owned: ['src/a.js', 'test/'], est_seconds: 200,
 })
 
@@ -108,76 +117,68 @@ await check('(b) allowLarge passes the gate and is echoed in the result', async 
   assert(logs.some(l => l.includes('allowLarge') && l.includes('one generated file')), 'allowLarge not logged')
 })
 
-await check('(c) probe author starts before round 1 resolves, is awaited before review', async () => {
-  const { events, calls } = await run([base('t1')])
-  const i = e => events.indexOf(e)
-  assert(i('start:t1-probes') >= 0, 'probe author never started')
-  assert(i('start:t1-probes') < i('end:t1-work-1-dispatch-start'), 'probes started after the round-1 start hop returned')
-  assert(i('start:t1-work-1-dispatch-start') < i('end:t1-probes'), 'round 1 waited for the probe author')
-  assert(i('end:t1-probes') < i('start:t1-verify-1'), 'review started before probes resolved')
-  const probes = calls.find(c => c.label === 't1-probes')
-  assert(probes.opts.model === 'sonnet' && !probes.prompt.includes('WORKING TREE'), 'probe author model/tree')
-  const review = calls.find(c => c.label === 't1-verify-1').prompt
-  assert(review.includes('/probes/t1/test/a_probe.test.js'), 'review prompt lacks probe files')
-  assert(review.includes('at most 12 shell invocations; an interrupted or over-budget review is a FAIL'), 'budget line')
+await check('(c) removed keys and missing verification/reviewBrief are refused, allowLarge does not waive them', async () => {
+  const tasks = [
+    { ...base('v'), verification: undefined },
+    { ...base('r'), reviewBrief: '' },
+    { ...base('p'), verifierPrompt: 'x', allowLarge: 'a reason' },
+    { ...base('q'), probeDir: '/probes/q' },
+    { ...base('n'), noProbes: 'docs only' },
+    { ...base('f'), frozen: 'src/' },
+  ]
+  const { result, calls } = await run(tasks)
+  assert(calls.length === 0, 'agent() called ' + calls.length + ' times')
+  assert(result.sizeGate === 'failed', 'sizeGate=' + result.sizeGate)
+  const ids = result.violations.map(v => v.id).join(',')
+  assert(ids === 'v,r,p,q,n,f', 'violations ' + ids)
+  const problemsOf = id => result.violations.find(v => v.id === id).problems.join(' | ')
+  assert(problemsOf('v').includes('verification missing (the exact command the gate runs)'), 'verification: ' + problemsOf('v'))
+  assert(problemsOf('r').includes('reviewBrief missing (intent, threat assumptions, budget, policies)'), 'reviewBrief')
+  assert(problemsOf('p').includes('verifierPrompt was removed: put intent, threat assumptions, budget and policies in reviewBrief, and mistakes to detect in the contract\'s tests'), 'verifierPrompt')
+  assert(problemsOf('q').includes('probeDir was removed: nothing authors probes any more; the gate runs the task\'s verification command'), 'probeDir')
+  assert(problemsOf('n').includes('noProbes was removed: nothing authors probes any more; the gate runs the task\'s verification command'), 'noProbes')
+  assert(problemsOf('f').includes('frozen must be an array of paths'), 'frozen')
 })
 
-await check('(c2) a failed probe author does not fail the task; review runs without probes', async () => {
-  const { result, calls, logs } = await run([base('t1')], { probe: 'null' })
-  assert(result[0].pass === true, 'task failed')
-  const review = calls.find(c => c.label === 't1-verify-1').prompt
-  assert(!review.includes('PRE-AUTHORED PROBES') && review.includes('at most 12 shell'), 'review prompt')
-  assert(logs.some(l => l.includes('without probes')), 'not logged')
+await check('(d) verification, owned paths and frozen reach agent-exec gate as one argument each', async () => {
+  const verification = "node test.js 'a b' && echo `date`"
+  const t = { ...base('t1'), verification, files_owned: ['src/a file.js', 'test/'], frozen: ['src/x file/', 'src/y/'] }
+  const { calls } = await run([t])
+  const gate = calls.find(c => c.label === 't1-gate-1').prompt
+  const cmd = gate.split('--- BEGIN COMMAND ---\n')[1].split('\n--- END COMMAND ---')[0]
+  // Run the command with a fake agent-exec on PATH that prints each argument on its own line.
+  const fakeDir = mkdtempSync(join(tmpdir(), 'pipeline-harness-'))
+  writeFileSync(join(fakeDir, 'agent-exec'), '#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done\n')
+  chmodSync(join(fakeDir, 'agent-exec'), 0o755)
+  const argv = execFileSync('/bin/sh', ['-c', cmd], {
+    encoding: 'utf8', env: { ...process.env, PATH: fakeDir + ':' + process.env.PATH },
+  }).split('\n')
+  const valueOf = flag => argv[argv.indexOf(flag) + 1]
+  assert(valueOf('--task') === 't1', 'task: ' + valueOf('--task'))
+  assert(valueOf('--owned') === 'src/a file.js,test/', 'owned: ' + valueOf('--owned'))
+  assert(valueOf('--frozen') === 'src/x file/,src/y/', 'frozen: ' + valueOf('--frozen'))
+  assert(valueOf('--run') === verification, 'run: ' + valueOf('--run'))
+  assert(valueOf('--max-wait') === '150', 'max-wait')
 })
 
-await check('(c3) noProbes skips the author and is logged', async () => {
-  const t = { ...base('t1'), probeDir: undefined, noProbes: 'docs-only change' }
-  const { result, calls, logs } = await run([t])
-  assert(result[0].pass === true, 'task failed')
-  assert(!calls.some(c => c.label === 't1-probes'), 'probe author ran')
-  assert(logs.some(l => l.includes('docs-only change')), 'not logged')
+await check('(e) a red gate reaches no review, uses up a review only when it is not the first green', async () => {
+  const t = base('t1')
+  const reviews = [{ pass: false, summary: 'no', feedback: [{ id: 'x', family: 'intent', case: 'c', expected: 'e', actual: 'a', cites: 'Ref' }] }]
+  const { result, calls } = await run([t], { gates: [red('checks')], reviews })
+  assert(JSON.stringify(steps(calls)) === JSON.stringify([
+    't1-work-1', 't1-gate-1', 't1-correction-write-1', 't1-work-2', 't1-gate-2', 't1-verify-2',
+    't1-correction-write-2', 't1-work-3', 't1-gate-3', 't1-verify-3',
+  ]), 'steps ' + JSON.stringify(steps(calls)))
+  assert(result[0].pass === true && result[0].rounds === 3 && result[0].reds === 1, 'result ' + JSON.stringify(result[0]))
+  const v3 = calls.find(c => c.label === 't1-verify-3').prompt
+  assert(v3.includes('RE-GATE MODE') && v3.includes('BUDGET: at most 6 shell invocations'), 'second review is not a re-review')
+  const v2 = calls.find(c => c.label === 't1-verify-2').prompt
+  assert(v2.includes(t.reviewBrief) && !v2.includes('RE-GATE MODE'), 'first review')
 })
 
-await check('(d) stray path: no reviewer call, ownership correction round, then the full review', async () => {
-  const t = { ...base('t1'), files_owned: ['src/', 'test/'], correctionPromptFile: '/c/t1-fix.md' }
-  // test/ is owned (test files listed in files_owned are never flagged),
-  // .orchestra/ is bookkeeping, and 'src/' must not own 'src2/x.js'.
-  const { result, calls } = await run([t], { diffs: [['src/a.js', 'test/a.test.js', '.orchestra/state', 'src2/x.js']] })
-  assert(!calls.some(c => c.label === 't1-verify-1'), 'reviewer ran at gate 1')
-  const diff = calls.find(c => c.label === 't1-ownership-1')
-  assert(diff && diff.prompt.includes('--names-only --no-collect'), 'pre-check command')
-  const write = calls.find(c => c.label === 't1-correction-write-1')
-  assert(write, 'no correction packet written')
-  assert(write.prompt.includes('"family":"ownership"') && write.prompt.includes('"cited_contract":"files_owned"') &&
-    write.prompt.includes('"expected":"only files_owned change"') && write.prompt.includes('"actual":"src2/x.js"'), 'finding shape')
-  assert(!write.prompt.includes('test/a.test.js') && !write.prompt.includes('.orchestra/state') &&
-    !write.prompt.includes('"actual":"src/a.js"'), 'owned/bookkeeping path flagged')
-  const fix = calls.find(c => c.label === 't1-work-2')
-  assert(fix && fix.prompt.includes('src2/x.js'), 'no ownership correction round')
-  const review = calls.find(c => c.label === 't1-verify-2')
-  assert(review && review.prompt.includes('PRE-AUTHORED PROBES') && !review.prompt.includes('RE-GATE'), 'gate 2 not the full review')
-  assert(result[0].pass === true && result[0].rounds === 2, 'result')
-})
-
-await check('(d2) a trailing glob owns its directory; everything owned goes straight to review', async () => {
-  const t = { ...base('t1'), files_owned: ['src/audio/**', 'test/'] }
-  const { calls } = await run([t], { diffs: [['src/audio/mix.js', 'test/mix.test.js']] })
-  assert(calls.some(c => c.label === 't1-verify-1'), 'owned paths flagged as stray')
-})
-
-await check('(e) a failed pre-check hop falls through to the review', async () => {
-  const { result, calls, logs } = await run([base('t1')], { diffs: ['garbled', 'garbled'] })
-  assert(calls.some(c => c.label === 't1-verify-1'), 'review did not run')
-  assert(result[0].pass === true && result[0].rounds === 1, 'result')
-  assert(logs.some(l => l.includes('ownership pre-check unavailable')), 'not logged')
-})
-
-// Static guard: every agent() call in the script states its own model and
-// effort, because a Workflow agent() call does not honor a definition's
-// frontmatter. Comments are stripped first so prose mentions of `agent()` do
-// not count as calls.
-function agentCallArgs(src) {
-  const code = src.replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/.*$/gm, '')
+await check('(f) every agent() call in the script states model and effort', async () => {
+  // Comments are stripped first so prose mentions of `agent()` do not count as calls.
+  const code = body.replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/.*$/gm, '')
   const found = []
   const re = /\bagent\(/g
   let m
@@ -196,13 +197,8 @@ function agentCallArgs(src) {
     }
     found.push(code.slice(m.index, i + 1))
   }
-  return found
-}
-
-await check('(f) every agent() call in the script states model and effort', async () => {
-  const calls = agentCallArgs(body)
-  assert(calls.length >= 6, 'expected the script to have agent() calls, found ' + calls.length)
-  for (const c of calls) {
+  assert(found.length >= 5, 'expected the script to have agent() calls, found ' + found.length)
+  for (const c of found) {
     assert(/\bmodel\s*:/.test(c) && /\beffort\s*:/.test(c), 'agent() call lacks model or effort: ' + c.slice(0, 120))
   }
 })
@@ -267,6 +263,74 @@ await check('(k) an agent-dispatch winner gets its flag text plus agentType, mod
   assert(work, 'no delegated worker call')
   assert(work.opts.agentType === 'pi:worker' && work.opts.model === 'gpt-x' && work.opts.effort === 'high', 'options ' + JSON.stringify(work.opts))
   assert(work.prompt.includes('--model gpt-x --effort high'), 'flag text missing on agent-dispatch winner')
+})
+
+await check('(l) the third red gate returns needsInstructor with reds 3 and no review', async () => {
+  const { result, calls } = await run([base('t1')], { gates: [red('checks'), red('policy'), red('checks')] })
+  assert(!calls.some(c => c.label.startsWith('t1-verify')), 'a review ran after a red gate')
+  assert(result[0].needsInstructor === true && result[0].reds === 3, 'result ' + JSON.stringify(result[0]))
+  assert(result[0].summary === '3 red gates - instructor re-analysis required', 'summary ' + result[0].summary)
+  assert(Array.isArray(result[0].feedback) && result[0].feedback.length === 1, 'feedback')
+})
+
+await check('(m) the same family red at two gates running dispatches the next round at --class standard', async () => {
+  const t = { ...base('t1'), correctionTokenFull: 'tok-full-t1' }
+  const { calls } = await run([t], { gates: [red('checks'), red('checks')] })
+  const starts = calls.filter(c => c.prompt.includes('--token tok-full-t1'))
+  assert(starts.some(c => c.prompt.includes('--token tok-full-t1 --class standard')), 'no standard-class dispatch on the escalated round')
+  assert(!calls.some(c => c.label === 't1-work-2' && c.prompt.includes('--class standard')), 'round 2 escalated too early')
+})
+
+await check('(n) a running gate is repeated until its verdict; the review follows a green gate', async () => {
+  const { result, calls } = await run([base('t1')], { gates: [running(), running(), green()] })
+  assert(steps(calls).filter(l => l === 't1-gate-1').length === 3, 'gate hops ' + JSON.stringify(steps(calls)))
+  assert(calls.some(c => c.label === 't1-verify-1'), 'no review after the green gate')
+  assert(result[0].pass === true, 'result ' + JSON.stringify(result[0]))
+})
+
+await check('(o) two gate errors in a row give up with the reply reason, and reach neither review nor pass', async () => {
+  const { result, calls } = await run([base('t1')], { gates: [gateError('no tree for task t1'), gateError('no tree for task t1')] })
+  assert(!calls.some(c => c.label.startsWith('t1-verify')), 'review ran after two gate errors')
+  assert(result[0].needsInstructor === true && result[0].pass === false, 'result ' + JSON.stringify(result[0]))
+  assert(result[0].summary === 'gate could not run: no tree for task t1', 'summary ' + result[0].summary)
+})
+
+await check('(p) one gate error followed by a green gate reaches the review', async () => {
+  const { result, calls } = await run([base('t1')], { gates: [gateError('busy')] })
+  assert(calls.filter(c => c.label === 't1-gate-1').length === 2, 'gate not repeated once')
+  assert(calls.some(c => c.label === 't1-verify-1'), 'review did not run after the green gate')
+  assert(result[0].pass === true && result[0].reds === 0 && result[0].rounds === 1, 'result ' + JSON.stringify(result[0]))
+})
+
+await check('(q) findings with quotes and backticks reach the correction packet intact', async () => {
+  const finding = { id: 'f1', family: 'checks', case: "it's `x`", expected: 'say "hi"', actual: 'a\\b', cites: 'Reference A' }
+  const { calls } = await run([base('t1')], { gates: [{ status: 'fail', findings: [finding], seconds: 1, reason: '' }] })
+  const write = calls.find(c => c.label === 't1-correction-write-1').prompt
+  const cmd = write.split('--- BEGIN COMMAND ---\n')[1].split('\n--- END COMMAND ---')[0]
+  const m = cmd.match(/--expect-chars (\d+) <<'([A-Z_]+)'\n([\s\S]*)\n\2$/)
+  assert(m, 'heredoc shape: ' + cmd.slice(0, 200))
+  const text = m[3]
+  assert(Number(m[1]) === [...text].length, 'expect-chars ' + m[1] + ' vs ' + [...text].length)
+  assert(text.includes('"case":"it\'s `x`"') && text.includes('"expected":"say \\"hi\\""'), 'findings not verbatim')
+  assert(text.includes('--- CORRECTION PACKET (gate 1) ---'), 'packet heading')
+})
+
+await check('(r) a missing_properties verdict starts no correction round and never passes', async () => {
+  const missing = [{ requirement: 'R1', statement: 'every job ends', example: 'job 0' }]
+  for (const pass of [false, true]) {
+    const { result, calls } = await run([base('t1')], { reviews: [{ pass, summary: 's', missing_properties: missing }] })
+    assert(!calls.some(c => c.label === 't1-work-2'), 'correction round started (pass=' + pass + ')')
+    assert(result[0].needsInstructor === true && result[0].pass === false, 'pass=' + pass + ': ' + JSON.stringify(result[0]))
+    assert(result[0].missingProperties.length === 1 && result[0].summary === 'missing properties: s', 'missingProperties')
+  }
+})
+
+await check('(s) preimplementedPath skips the dispatch but not the gate', async () => {
+  const t = { ...base('t1'), preimplementedPath: '/wt/pre' }
+  const { calls } = await run([t], { gates: [red('checks')] })
+  assert(!calls.some(c => c.label === 't1-work-1-dispatch-start'), 'round 1 dispatched')
+  assert(steps(calls)[0] === 't1-gate-1', 'first step ' + steps(calls)[0])
+  assert(calls.some(c => c.label === 't1-work-2-dispatch-start' || c.label === 't1-work-2'), 'no correction after the red gate')
 })
 
 console.log(passed + ' passed, ' + failed + ' failed')

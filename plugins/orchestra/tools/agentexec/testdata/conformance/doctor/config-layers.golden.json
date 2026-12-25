@@ -353,6 +353,29 @@
             "tool_version": null
           }
         },
+        "formal_tools": {
+          "lean": {
+            "install": "agent-exec tools install lean",
+            "mb": 1022,
+            "ready": false,
+            "version": "4.37.0",
+            "why": "not installed"
+          },
+          "quint": {
+            "install": "agent-exec tools install quint",
+            "mb": 274,
+            "ready": false,
+            "version": "0.35.1",
+            "why": "not installed"
+          },
+          "z3": {
+            "install": "agent-exec tools install z3",
+            "mb": 51,
+            "ready": false,
+            "version": "5.5.0",
+            "why": "not installed"
+          }
+        },
         "herdr_host": {
           "backend": "none",
           "home": "/private/tmp/orchestra-501/hx",

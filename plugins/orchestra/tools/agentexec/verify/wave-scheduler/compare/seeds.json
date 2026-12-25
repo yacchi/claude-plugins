@@ -1,0 +1,110 @@
+[
+ {
+  "id": "D01",
+  "kind": "latent",
+  "rule": "dependency",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "if ids[dep] && st.of(dep) != \"integrated\" {",
+  "replace": "if ids[dep] && st.of(dep) != \"integrated\" && st.of(dep) != \"ready\" {",
+  "summary": "a dependency that is ready but not yet integrated lets its dependents start"
+ },
+ {
+  "id": "D02",
+  "kind": "defect",
+  "rule": "dependency",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "\t\t\tif ids[dep] && st.of(dep) != \"integrated\" {\n\t\t\t\tok = false\n\t\t\t\tbreak\n\t\t\t}",
+  "replace": "\t\t\tok = !ids[dep] || st.of(dep) == \"integrated\"",
+  "summary": "only the last dependency of a package is waited for"
+ },
+ {
+  "id": "D03",
+  "kind": "defect",
+  "rule": "overlap",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "\t\t\tif stemOverlap(sx, Stem(y)) {\n\t\t\t\treturn true\n\t\t\t}",
+  "replace": "\t\t\treturn stemOverlap(sx, Stem(y))",
+  "summary": "only the first entry of each package is compared"
+ },
+ {
+  "id": "D04",
+  "kind": "defect",
+  "rule": "overlap",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "if overlapsAny(pkg.FilesOwned, inFlightFiles) || overlapsAny(pkg.FilesOwned, selectedFiles) {",
+  "replace": "if overlapsAny(pkg.FilesOwned, inFlightFiles) {",
+  "summary": "packages picked in the same round may share files"
+ },
+ {
+  "id": "D05",
+  "kind": "latent",
+  "rule": "overlap",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/plan.go",
+  "find": "inFlight     = map[string]bool{\"implementing\": true, \"verifying\": true, \"fixing\": true, \"ready\": true}",
+  "replace": "inFlight     = map[string]bool{\"implementing\": true, \"verifying\": true, \"fixing\": true}",
+  "summary": "a finished package gives its files and its slot back before it is integrated"
+ },
+ {
+  "id": "D06",
+  "kind": "defect",
+  "rule": "stop",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/runner/loop.go",
+  "find": "\treason := r.stopCheck()\n\tif reason == \"\" && len(selected) > 0 {",
+  "replace": "\treason := \"\"\n\tif len(running) == 0 {\n\t\treason = r.stopCheck()\n\t}\n\tif reason == \"\" && len(selected) > 0 {",
+  "summary": "a stop request is only looked at when nothing runs"
+ },
+ {
+  "id": "D07",
+  "kind": "defect",
+  "rule": "width",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/runner/setup.go",
+  "find": "\twidth, source := r.opts.MaxInFlight, \"option\"\n\tif width < 1 {",
+  "replace": "\twidth, source := r.opts.MaxInFlight, \"option\"\n\tif width <= 1 {",
+  "summary": "a width of one given on the command line counts as not given"
+ },
+ {
+  "id": "D08",
+  "kind": "defect",
+  "rule": "dependency",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/runner/dispatch.go",
+  "find": "token, err := r.exec.Prepare(promptFiles, pkg.Cls, r.intPath, r.isolateMode(), r.task(pid), r.opts.RunID)",
+  "replace": "token, err := r.exec.Prepare(promptFiles, pkg.Cls, r.root, r.isolateMode(), r.task(pid), r.opts.RunID)",
+  "summary": "a package's tree is cut from the checkout, not from the integration tree"
+ },
+ {
+  "id": "O01",
+  "kind": "outside",
+  "rule": "order",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "return chain[a.ID] > chain[b.ID]",
+  "replace": "return chain[a.ID] < chain[b.ID]",
+  "summary": "the package with the shortest chain of dependents starts first"
+ },
+ {
+  "id": "O02",
+  "kind": "outside",
+  "rule": "progress",
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/runner/integrate.go",
+  "find": "_ = r.store.SetStatus(pid, \"integrated\", \"changed nothing\", nil)",
+  "replace": "_ = r.store.SetStatus(pid, \"failed\", \"changed nothing\", nil)",
+  "summary": "a package that changed nothing counts as failed, so its dependents never start"
+ },
+ {
+  "id": "C01",
+  "kind": "control",
+  "rule": null,
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "\t\tok := true\n\t\tfor _, dep := range pkg.DependsOn {\n\t\t\tif ids[dep] && st.of(dep) != \"integrated\" {\n\t\t\t\tok = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif ok {\n\t\t\tcandidates = append(candidates, pkg)\n\t\t}",
+  "replace": "\t\twaits := 0\n\t\tfor _, dep := range pkg.DependsOn {\n\t\t\tif ids[dep] && st.of(dep) != \"integrated\" {\n\t\t\t\twaits++\n\t\t\t}\n\t\t}\n\t\tif waits == 0 {\n\t\t\tcandidates = append(candidates, pkg)\n\t\t}",
+  "summary": "counts the open dependencies instead of leaving the loop early; same result"
+ },
+ {
+  "id": "C02",
+  "kind": "control",
+  "rule": null,
+  "file": "plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go",
+  "find": "\tshorter, longer := a, b\n\tif len(a) >= len(b) {\n\t\tshorter, longer = b, a\n\t}\n\treturn longer == shorter || strings.HasPrefix(longer, shorter+\"/\")",
+  "replace": "\treturn strings.HasPrefix(a, b+\"/\") || strings.HasPrefix(b, a+\"/\")",
+  "summary": "asks both directions instead of sorting by length; same result"
+ }
+]

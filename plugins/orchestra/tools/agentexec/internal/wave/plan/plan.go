@@ -68,6 +68,10 @@ type Package struct {
 	Interfaces   []string
 	// EstSeconds is the plan's `est_seconds` (0 = not given).
 	EstSeconds float64
+	// Properties lists the IDs of the properties this package must establish.
+	Properties []string
+	// ExistingChecks names the spec checks that already exist for this package.
+	ExistingChecks string
 }
 
 // Plan is a normalized plan: packages in file order, relative preamble/spec
@@ -79,6 +83,12 @@ type Plan struct {
 	Interfaces   []Interface
 	Rules        []Rule
 	Packages     []Package
+	// Requirements are the programme's requirements, in plan order.
+	Requirements []Requirement
+	// Properties are the properties that establish the requirements.
+	Properties []Property
+	// SpecChecks are the spec checks that establish the properties.
+	SpecChecks []SpecCheck
 	// CommitMessage is the full commit message a done run lands its result
 	// with (top-level `commit_message`: subject line first, optional blank
 	// line and body); "" when absent.
@@ -281,6 +291,9 @@ func load(file string, skeleton bool) (*Plan, error) {
 			p.Interfaces = append(p.Interfaces, Interface{ID: id, Path: ifaceAbs})
 		}
 	}
+	if err := parseVerification(raw, p); err != nil {
+		return nil, err
+	}
 
 	entries, isList := rawPackages.([]any)
 	if !isList {
@@ -391,6 +404,9 @@ func load(file string, skeleton bool) (*Plan, error) {
 				}
 			}
 			pkg.Interfaces = list
+		}
+		if err := parsePackageVerification(entry, &pkg); err != nil {
+			return nil, err
 		}
 		if skeleton {
 			_, hasRisks := entry["risks"]

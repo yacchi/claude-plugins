@@ -104,7 +104,7 @@ type reviewOutcome struct {
 	findings                      []reviewFinding
 }
 
-var reviewKinds = []string{"split", "dependency", "interface", "ownership", "other"}
+var reviewKinds = []string{"split", "dependency", "interface", "ownership", "property", "security", "cost", "policy", "other"}
 
 // Gate decides mechanically whether the skeleton is redone at the stronger
 // tier. A threshold of 0 never fires; reasons are returned even when the redo

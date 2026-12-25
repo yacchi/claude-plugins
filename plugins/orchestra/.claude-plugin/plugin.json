@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "orchestra",
-  "version": "0.102.1",
-  "description": "Cost-tiered multi-agent orchestration: expensive instructor, cheap workers, adversarial verifiers",
+  "version": "0.103.0",
+  "description": "Cost-tiered multi-agent orchestration: expensive instructor, cheap workers, machine-checked specs and gates, one judgement review",
   "author": {
     "name": "fujie"
   },

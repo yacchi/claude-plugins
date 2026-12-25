@@ -22,6 +22,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/ledger"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/planning"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/runner"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
@@ -153,6 +154,9 @@ func addWaveRunCommands(parent *cobra.Command) {
 				return err
 			}
 		}
+		if err := waveRunFreezeCheck(cmd.OutOrStdout(), o.Plan, o.Repo, runFormat.is("text")); err != nil {
+			return err
+		}
 		if err := waveRunPreflight(cmd.OutOrStdout(), o.Repo, o.Uncommitted, runFormat.is("text")); err != nil {
 			return err
 		}
@@ -206,6 +210,32 @@ func waveRunRepoCheck(out io.Writer, planPath string, text bool) error {
 		reason = fmt.Sprintf("the plan was made for %s (plan next --repo), but the working directory is in %s; run wave run again with --repo %s", st.Repo, root, st.Repo)
 	}
 	rep := runner.Report{Status: "error", Kind: "repo", Reason: &reason}
+	if err := writeResult(out, text, rep, func() string { return runner.FormatText(rep) }); err != nil {
+		return err
+	}
+	return &ExitError{Code: runner.ExitCode(rep)}
+}
+
+// waveRunFreezeCheck refuses a start whose plan has spec checks that are not
+// frozen, or whose frozen spec changed since it was verified: the packages
+// would be built on a spec that no check has established. It only looks, so a
+// refusal creates no tree, request workspace or state directory. A plan that
+// does not load, or a directory outside any repository, is left to the runner
+// to report.
+func waveRunFreezeCheck(out io.Writer, planPath, repo string, text bool) error {
+	p, err := plan.Load(planPath)
+	if err != nil {
+		return nil
+	}
+	root, ok := gitx.RepoRoot(repo)
+	if !ok {
+		return nil
+	}
+	reason := plan.FreezeProblem(planPath, root, p)
+	if reason == "" {
+		return nil
+	}
+	rep := runner.Report{Status: "error", Kind: "freeze", Reason: &reason}
 	if err := writeResult(out, text, rep, func() string { return runner.FormatText(rep) }); err != nil {
 		return err
 	}

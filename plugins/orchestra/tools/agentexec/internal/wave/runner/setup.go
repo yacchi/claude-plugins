@@ -47,6 +47,7 @@ type runner struct {
 	store               *state.Store
 
 	plan      *plan.Plan
+	frozen    *plan.Freeze // the frozen spec's manifest; nil: nothing is frozen
 	root      string
 	into      string
 	intPath   string
@@ -274,6 +275,9 @@ func (r *runner) init() error {
 	}
 	if r.opts.Full != "" && r.lastGreen() == "" {
 		r.recordGreen(r.base)
+	}
+	if err := r.applyFreeze(); err != nil {
+		return err
 	}
 	for _, dir := range []string{"context", "corrections", "carry"} {
 		if err := os.MkdirAll(filepath.Join(r.stateDir, dir), 0o755); err != nil {

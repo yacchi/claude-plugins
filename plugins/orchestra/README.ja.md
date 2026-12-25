@@ -2,11 +2,11 @@
 
 [English](README.md) | 日本語
 
-**コスト階層型のマルチエージェント実行**のための Claude Code プラグインです。高価な指示役モデル(Fable/Opus など)が作業を分解してオーケストレーション用のスクリプトを書き、`agent-exec route` がタスクごとに使える最も安い実装役を選び(light と standard は Claude Haiku、予備と独立レビューは pi などの外部実行系)、Sonnet のレビュー役が結果を壊しにかかって検証し、指示役には構造化された合否の判定だけが返ります。
+**コスト階層型のマルチエージェント実行**のための Claude Code プラグインです。高価な指示役モデル(Fable/Opus など)が作業を分解してオーケストレーション用のスクリプトを書き、`agent-exec route` がタスクごとに使える最も安い実装役を選び(light と standard は Claude Haiku、予備と独立レビューは pi などの外部実行系)、機械のゲートが結果を検査し、機械で判定できない点を Sonnet のレビュー役が 1 回みて、指示役には構造化された合否の判定だけが返ります。
 
 ## なぜ必要か
 
-すべての手順を最も高価なモデルで実行すると、そこまでの能力が要らない作業にも費用がかかります。`orchestra` は PoC で確かめた進め方を形にしたものです。実装は安いモデルに、検証は実装を積極的に壊しにいく中位モデルに任せ、高価な指示役は計画と例外対応以外では作業に関わりません。
+すべての手順を最も高価なモデルで実行すると、そこまでの能力が要らない作業にも費用がかかります。`orchestra` は PoC で確かめた進め方を形にしたものです。実装は安いモデルに、正しさは機械に判定させ(テストと静的検査、それで足りなければモデルと証明)、機械では判定できない判断だけを中位モデルに任せ、高価な指示役は計画と例外対応以外では作業に関わりません。
 
 ## 仕組み
 
@@ -18,15 +18,17 @@ flowchart TD
     I -->|"ORCHESTRATED: それ以外すべて、<br/>判断に迷うとき"| O["orchestra:run スキル<br/>作業を分解し、契約とスクリプトを書く<br/>実装ファイル・ログ・差分は読まない"]
     O --> W["Workflow パイプライン<br/>(使えなければ orchestra-delegate)"]
     W --> L["light クラスの実装役<br/>agent-exec route: 既定は Claude Haiku、<br/>予備は pi"]
-    L --> R["orchestra-review<br/>(Sonnet、壊しにいくレビュー)"]
-    R -->|"FAIL: 新しいワーカーで<br/>修正 1 回 (ゲートは最大 2 回)"| L
+    L --> G["agent-exec gate<br/>所有範囲、凍結ファイル、<br/>検証、検査"]
+    G -->|"赤: 指摘を実装役へ戻す<br/>(レビューなし、赤は最大 3 回)"| L
+    G -->|"緑"| R["orchestra-review<br/>(Sonnet: 意図、セキュリティ、<br/>コスト、方針)"]
+    R -->|"FAIL: 新しいワーカーで<br/>修正 1 回 (レビューは最大 2 回)"| L
     R -->|"PASS、または needsInstructor"| V["構造化された判定だけを返す<br/>pass, summary, feedback,<br/>optional_hardening, needsInstructor"]
     V --> I
 ```
 
 - **2 つのレーン。** `SessionStart` コマンドフックがルーターを注入し(Team/Enterprise のログインで組み込みの `cc-plugin-sec-default` が載っている環境でも動きます)、指示役は依頼ごとにレーンを判定します。EXPRESS(自己完結した 1 つの変更、または会話・読み取りのみ)は直接処理し、それ以外と判断に迷うものはすべて `orchestra:run` の手順に従います。判定は依頼をまたいで持ち越しません。
 - **2 つの実行経路。** Dynamic Workflows(推奨。指示役が同梱の `orchestra:pipeline` をタスク一覧つきで実行する。`skills/run/SKILL.md` §5 を参照)と、Workflows が使えない環境での `orchestra-delegate` によるサブエージェントの入れ子です。
-- **2 回のゲート。** レビューのゲート 1 回に、修正 1 回と差分だけを見る再ゲートが続きます。差し戻しには契約の該当箇所の引用が必須で、契約が求めていない改善は `optional_hardening` に回り、合否には影響しません。
+- **機械のゲートを通してからレビュー。** 作業のたびに `agent-exec gate` が、タスクの作業ツリーについて、ファイルの所有範囲、凍結ファイル、タスクの検証コマンド、設定された検査を確かめます。赤のゲートは、レビューせずに実装役へ戻します(赤は最大 3 回)。緑のゲートは 1 回レビューを受け、そのあと修正は最大 1 回で、差分だけを見る再ゲートが続きます。差し戻しには、何を壊しているかの引用が必須です。契約が求めていない改善は `optional_hardening` に回し、合否には影響させません。
 - **ワーカーの隔離。** 作業ツリーに未コミットの変更があると、`agent-exec dispatch` はワーカーごとに専用の git worktree を用意します。さらにフックが、サブエージェントによる破壊的な VCS コマンドや、利用者のメインの作業ツリーへの書き込みを止めます。
 - **サンドボックスと学習済み許可。** CLI ワーカーには既定で OS サンドボックスを適用します。キャッシュへの拒否は学習でき、それ以外は `needsPermission` として指示役に返り、`agent-exec sandbox allow` で許可します。
 - **ウォッチドッグ。** 壁時計時間、アイドル時間、同一ツール呼び出しの反復を制限し、暴走したワーカーを止めて構造化された修正・エスカレーション信号を返します。
@@ -71,8 +73,8 @@ claude plugin validate .
 
 コスト階層型の委譲が向いている作業を説明するだけでも、Claude がスキルを自動で呼び出します。手順の中で指示役は次のことを行います:
 
-1. 作業を分解し、タスクごとの契約(文字どおりの仕様、検出すべき誤り、検証コマンド)を定める。
-2. 同梱の Workflow パイプライン(`orchestra:pipeline`)にタスク一覧を渡して実行する。各タスクを light クラスの実装役 → `orchestra-review` → 最大 1 回の修正と再ゲート、と流す。設計の裁量があるタスクは `orchestra-deep`(Opus)に回す。
+1. 作業を分解し、タスクごとの契約(文字どおりの仕様、検証コマンド、レビューの依頼文)を定める。
+2. 同梱の Workflow パイプライン(`orchestra:pipeline`)にタスク一覧を渡して実行する。各タスクを light クラスの実装役 → ゲート → `orchestra-review` → 最大 1 回の修正と再ゲート、と流す。設計の裁量があるタスクは `orchestra-deep`(Opus)に回す。
 3. 生のログや差分、途中の成果物は受け取らず、構造化された判定だけを受け取る。
 
 実行の作業は、作業中のチェックアウトの外にあるリクエストワークスペースに集まり、各機能の統合ツリーはそのリクエストのアセンブリに merge されます。実行が green で終わると、orchestra はそのアセンブリを作業中のブランチに、利用者の identity で 1 つのコミットとして取り込みます(`isolation.land: auto`、既定)。`wave run` は最後の merge のあとにプランの `commit_message` で、`agent-exec isolate merge` は merge の直後にそのメッセージで取り込みます。チェックアウトがリポジトリの既定ブランチ(`main`、`master`、`origin/HEAD`)のときは、先に `feature/<slug>` を作って切り替え、そこに取り込みます。既定ブランチに勝手に取り込むことも、push することもありません。取り込めないとき(未コミットの変更が重なる、競合するなど)は何も変えずに報告します。依頼したときだけ取り込みたい場合は `isolation.land: ask` にし、チェックアウトから `agent-exec isolate land -m "<message>"` を実行します。Claude Code の Agent が作った worktree の結果も `agent-exec isolate land --path <worktree> -m "<message>"` で同じように取り込みます。orchestra や Agent の worktree のブランチを手で merge するとフックが拒否します。orchestra が作るツリーはすべて `~/.local/state/claude-orchestra` の下に置かれます。リクエストに属するものはそのリクエストワークスペースに、それ以外の作業ツリーは `worktrees/<repo>-<hash8>/` に置き、チェックアウトの隣には作りません。Orca でまとめて隠すには、Orca の全体設定の `customWorktreeVisibilitySources` に、このディレクトリを `rootPath`(絶対パス)として 1 つ追加します(`skills/run/references/isolation.md` を参照)。
@@ -85,12 +87,29 @@ claude plugin validate .
 | `/cleanup` (`orchestra:cleanup`) | リポジトリに残った orchestra の worktree とブランチを片付ける |
 | `/line` (`orchestra:line`) | 長時間の自律処理を Stacked PR の 1 本のラインで進める (仕分け、リポジトリごとに 1 担当、引き継ぎ、担当へのプロンプトに必ず入れる文、停滞の知らせへの対処) |
 
+## 検証つきの仕様
+
+計画は、実装を始める前に仕様を検査できます。
+
+- **要件は性質になります。** 各性質には、それを確かめられる最も軽い手段を割り当てます: `types`(型)、`static`(静的検査)、`tests`(テスト)、`pbt`(性質に基づくテスト)、`stateful-pbt`(状態を持つ PBT)、`judge`(判定器)、`replay`(モデルの実行の再現)、`model-check`(モデル検査)、`solver`(ソルバー)、`proof`(証明)。多くの計画は型、静的検査、テストのような軽い手段だけで足ります。
+- **実装の前に凍結します。** 形式的な記述、モデル、判定器、性質に基づくテストは、実装より前に書いて検査し、凍結します。凍結したファイルを変えたワーカーは差し戻され、誤りがあれば編集ではなくエスカレーションとして返ります。
+- **正しさは機械が判定します。** 証明の検査、モデル検査、ソルバー、PBT、再現、テスト、静的検査がコードの正しさを判定します。`orchestra-review` が判定するのは、意図、セキュリティ、コスト、開発方針だけです。
+- **形式ツールは任意です。** 検査が形式ツールを指定した計画だけが、そのツールを必要とします。何も指定しない計画では、何も入れる必要はありません。
+
+| ツール | 用途 | インストール | ダウンロード (macOS arm64) |
+|---|---|---|---|
+| Lean | 判定器、証明 | `agent-exec tools install lean` | 974 MB(展開後 3.5 GB) |
+| Quint と TLC | モデル検査、再現に使う実行 | `agent-exec tools install quint` | 270 MB。`node` が `PATH` に必要 |
+| Z3 | ソルバー | `agent-exec tools install z3` | 47 MB |
+
+ツールがない場合、計画の早い段階で、インストールのコマンドとサイズを示して確認し、検証段階の前で待ちます。利用者の同意なしに何もダウンロードせず、代わりに弱い手段を使うこともありません。`agent-exec doctor` で各ツールの状態を確認できます。詳しくは [`skills/run/references/verification.md`](skills/run/references/verification.md) を参照してください。
+
 ## 設定
 
 設定は 4 つの層を後勝ちで深くマージします: 組み込みの既定値 ← `~/.claude/orchestra.yaml` ← `.claude/orchestra.yaml` ← `.claude/orchestra.local.yaml`。プロジェクトの設定ファイルには変えたいキーだけを書けば足ります。マージ結果は `agent-exec config` で確認できます。
 
 - **`tiers`** — クラス/役割(`light`、`standard`、`deep`、`review`)ごとの Claude のモデル。振り分け先が `claude` になったときに使われます。加えて `planner`(既定は opus/xhigh。骨格を書く段)は、`agent-exec plan next` の応答に従って起動され、振り分けは通しません。
-- **`planning`** — planner が書いた骨格の Codex による外部レビュー(`review`、`agent-exec plan review` で実行)、骨格を 1 度だけ書き直させる判定(`redo_when`)とその役(`redo`、初期値は opus/max)、仕様書き役(`writer`、初期値は sonnet/high)と同時に動かす数(`writers_concurrent`、既定 8)です。計画が少数のタスクを超える場合は 4 段で進みます。指示役は `agent-exec plan next` の応答に従って起動するだけです。まず planner が骨格を書き、次に Codex がそれをレビューし、続いて `orchestra-spec-writer` が最大 4 パッケージずつ並列に仕様書を書き、最後に `orchestra-spec-integrator`(Opus)が全仕様書を読んで仕様書どうしの矛盾を直します。`agent-exec plan lint` が骨格と各仕様書を検査します。
+- **`planning`** — planner が書いた骨格の Codex による外部レビュー(`review`、`agent-exec plan review` で実行)、骨格を 1 度だけ書き直させる判定(`redo_when`)とその役(`redo`、初期値は opus/max)、仕様書き役(`writer`、初期値は sonnet/high)と同時に動かす数(`writers_concurrent`、既定 8)です。計画が少数のタスクを超える場合は 5 段で進みます。指示役は `agent-exec plan next` の応答に従って起動するだけです。まず planner が骨格を書き、次に Codex がそれをレビューし、続いて `orchestra-spec-writer` が最大 4 パッケージずつ並列に仕様書を書き、次に `orchestra-spec-integrator`(Opus)が全仕様書を読んで仕様書どうしの矛盾を直します。`agent-exec plan lint` が骨格と各仕様書を検査します。最後の段で仕様を検証して凍結します。`orchestra-verifier` が各仕様チェックの凍結ファイルを書いて `agent-exec plan verify` を実行し、続いて `orchestra-review` が凍結後の仕様をレビューします(どちらも Opus、effort は high で固定)。仕様チェックにファイルがなければこの段は飛ばします。
 - **`external_executors`** — pi などを実装役やレビュー役として使います。既定で有効ですが、実際に使えるかどうかで選別されるため、CLI が入っていなければすべて `claude` に振り分けられます。Claude Code の中では同梱の `agent-exec` ラッパーが既に `PATH` に載っており、`agent-exec install` は Claude Code の外のシェル向けです。推奨は `Bash(agent-exec:*)` の許可ルール 1 つを加えることです。
 - **`tools`** — 実行役のバイナリ(pi、herdr)を決まった版で orchestra 専用の状態ディレクトリに入れます(`agent-exec tools install`)。pi は既定で専用のエージェントディレクトリを使うため、個人の pi の設定はワーカーに届きません。
 - **`sandbox.network`** — herdr ホストの外向き通信を sandbox-runtime(srt)でドメイン許可リストに絞ります。遮断した接続は記録してパッケージごとに表示し、`agent-exec sandbox allow-domain` で動いたまま許可できます(既定は `api.anthropic.com` のみ)。
@@ -145,17 +164,18 @@ Copilotのモデルはpiの`github-copilot/*`、ChatGPTサブスクリプショ�
 |---|---|
 | `agents/orchestra-light.md` | 機械的な実装を担うワーカー(Haiku) |
 | `agents/orchestra-deep.md` | 設計判断を伴う実装を担うワーカー(Opus) |
-| `agents/orchestra-review.md` | 使い捨ての probe で壊しにいくレビュー役。契約を引用した厳格な判定を返す(Sonnet) |
+| `agents/orchestra-review.md` | 機械で判定できないこと(意図、セキュリティ、コスト、開発方針)を判定します。作業のあと、また計画の凍結済み仕様に対して使います(Sonnet。凍結後の仕様のレビューは Opus) |
 | `agents/orchestra-delegate.md` | Workflows が使えない環境での中間管理役(Sonnet) |
 | `agents/orchestra-planner.md` | 骨格を書く planner: パッケージ、固定するインターフェース、見積もり。自分の骨格を Codex にレビューさせます(Opus/xhigh) |
 | `agents/orchestra-spec-writer.md` | 骨格から最大 4 パッケージ分の仕様書を順に書きます(モデルと effort は `planning.writer`) |
 | `agents/orchestra-spec-integrator.md` | 全仕様書を読み、仕様書どうしの矛盾を直します(Opus、effort は計画の難しさから決まります) |
+| `agents/orchestra-verifier.md` | 各仕様チェックの凍結ファイルを書き、`plan verify` が通るまで実行します(Opus/high) |
 | `agents/orchestra-scout.md` | planner の予算管理された子エージェント。範囲を絞った読解の問い 1 件に答える |
 | `agents/orchestra-checker.md` | planner の予算管理された子エージェント。引用された file:line の根拠だけを確かめる |
-| `skills/run/` | 手順書本体と、必要なときに読む参考資料(`authoring`、`gates`、`isolation`、`config`、`programme`、`external-executors`、`poc-findings`) |
+| `skills/run/` | 手順書本体と、必要なときに読む参考資料(`authoring`、`gates`、`isolation`、`config`、`programme`、`external-executors`、`poc-findings`、`verification`、`tools`) |
 | `skills/setup/`、`skills/cleanup/`、`skills/line/` | 付属のスキル |
 | `tools/agent-exec` | `agent-exec` CLI の起動スクリプト。初回に `tools/agentexec/` をビルドし、保存したバイナリを実行します |
-| `tools/agentexec/` | `agent-exec` CLI(Go): route、dispatch、isolate、shelf、wave、status、telemetry、版を固定して管理する実行役バイナリ(pi と herdr)、herdr と Orca の対話ホストなど |
+| `tools/agentexec/` | `agent-exec` CLI(Go): route、dispatch、gate、isolate、shelf、wave、`plan verify`、status、telemetry、版を固定して管理する実行役バイナリ(pi と herdr)と形式ツール(`tools install`)、herdr と Orca の対話ホストなど |
 | `hooks/` | ルーターの注入、ターン規模の検知、ワーカーの VCS・作業ツリー・lease の防護、Opus 汎用サブエージェントへの通知、worktree の後片付け、帯の表示、ボードへの書き込み |
 | `dashboard/dashboard.html` | ボードのページ（表示のみ）。`/orchestra:board` が claude.ai の Artifact として公開します |
 | `types/index.d.ts` | mod の状態の契約 |
@@ -167,6 +187,7 @@ Copilotのモデルはpiの`github-copilot/*`、ChatGPTサブスクリプショ�
 
 `docs/` 配下は英語、`feedback/` は日本語です。
 
+- [`tools/agentexec/verify/wave-scheduler/README.md`](tools/agentexec/verify/wave-scheduler/README.md) — 試作例。wave のスケジューラを、これらの手段で検証したことと、従来の方式との比較(英語)
 - [`docs/design-notes.md`](docs/design-notes.md) — ゲート、worktree による隔離、stash の代替、worktree の lease がなぜあるのか、それぞれのきっかけになった事象
 - [`docs/components.md`](docs/components.md) — エージェント、スキル、ツール、フックそれぞれの詳しい役割
 - [`docs/status-file.md`](docs/status-file.md) — マシン全体の状態ファイル `~/.local/state/claude-orchestra/status.json` の置き場所、書き込まれる時機、すべての項目

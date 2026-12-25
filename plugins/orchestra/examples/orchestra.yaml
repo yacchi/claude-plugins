@@ -47,7 +47,7 @@ tiers:
     model: opus
     effort: medium
   # verification role
-  review:            # mandatory same-run adversarial review of the work
+  review:            # mandatory same-run review of what no machine can judge
     model: sonnet
     effort: medium
   # planning role (never routed): the instructor spawns `orchestra:orchestra-planner`
@@ -63,8 +63,10 @@ tiers:
 # Planner stages (`agent-exec plan`): the skeleton is written by `tiers.planner`, then
 # a Codex review (stage 2) may send it back once to `redo`, then spec writers (stage 3)
 # write up to four packages each, then one integrator (stage 4, always opus, effort
-# from the plan) fixes the contradictions between the specs. Defaults shown; `planning`
-# is commented out.
+# from the plan) fixes the contradictions between the specs. Then stage 5, verify and
+# freeze: one `orchestra-verifier` per spec check, then one review of the frozen spec,
+# both always opus/high; the stage is skipped when no spec check has files. Defaults
+# shown; `planning` is commented out.
 # planning:
 #   redo: {model: opus, effort: max}         # the one skeleton redo when the redo gate trips
 #   writer: {model: sonnet, effort: high}    # stage 3: every spec writer

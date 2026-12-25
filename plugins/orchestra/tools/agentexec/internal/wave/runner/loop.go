@@ -28,7 +28,7 @@ func (r *runner) loop() {
 		pending := r.integratedSinceFull
 		r.mu.Unlock()
 		if r.opts.Full == "" || pending == 0 {
-			return
+			break
 		}
 		// A final red --full that sent packages back re-enters the loop.
 		fullLock.Lock()
@@ -37,9 +37,10 @@ func (r *runner) loop() {
 		r.intLock.Unlock()
 		fullLock.Unlock()
 		if len(reset) == 0 || r.stopped() {
-			return
+			break
 		}
 	}
+	r.gatedSpecChecks()
 }
 
 type job struct{ pid, phase, note string }

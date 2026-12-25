@@ -11,15 +11,17 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/planning"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/verify"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 )
 
 func newPlanCmd() *cobra.Command {
 	cmd := groupCommand("plan", "the planning stages: skeleton, Codex review, spec writers")
-	cmd.AddCommand(newPlanNextCmd(), newPlanReviewCmd(), newPlanLintCmd(), planDirCmd())
+	cmd.AddCommand(newPlanNextCmd(), newPlanReviewCmd(), newPlanLintCmd(), newPlanVerifyCmd(), planDirCmd())
 	return cmd
 }
 
@@ -33,7 +35,7 @@ func newPlanNextCmd() *cobra.Command {
 	id := cmd.Flags().String("id", "", "the plan's id on the status page (letters, digits, - and _; up to 64)")
 	repo := cmd.Flags().String("repo", "", "the repository the plan is for")
 	title := cmd.Flags().String("title", "", "the plan's title on the status page")
-	returned := cmd.Flags().StringArray("returned", nil, "a spec writer's id, or @integrate (repeatable)")
+	returned := cmd.Flags().StringArray("returned", nil, "a spec writer's id, @integrate, @verify:<check> or @review (repeatable)")
 	answers := cmd.Flags().String("answers", "", "file holding the user's answers to the planner's open questions")
 
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -94,6 +96,16 @@ func planStepStatus(st planning.State, step planning.Step) planStatus {
 	case "specs", "integrate", "wait":
 		ps.Status, ps.Phase = "planning", "specs"
 		ps.Packages, ps.EstTotal, ps.EstCritical = intPtr(step.Packages), intPtr(step.EstTotal), intPtr(step.EstCritical)
+	case "verify":
+		ps.Status, ps.Phase = "planning", "verify"
+		ps.Packages, ps.EstTotal, ps.EstCritical = intPtr(step.Packages), intPtr(step.EstTotal), intPtr(step.EstCritical)
+	case "review":
+		ps.Status, ps.Phase = "planning", "review"
+		ps.Packages, ps.EstTotal, ps.EstCritical = intPtr(step.Packages), intPtr(step.EstTotal), intPtr(step.EstCritical)
+	case "install":
+		ps.Status = "needs-user"
+		ps.Questions = intPtr(len(step.Install))
+		ps.Packages, ps.EstTotal, ps.EstCritical = intPtr(step.Packages), intPtr(step.EstTotal), intPtr(step.EstCritical)
 	case "done":
 		ps.Status, ps.Phase = "done", "done"
 		ps.Packages, ps.EstTotal, ps.EstCritical = intPtr(step.Packages), intPtr(step.EstTotal), intPtr(step.EstCritical)
@@ -119,11 +131,8 @@ func newPlanReviewCmd() *cobra.Command {
 
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		name := cmdName(cmd)
-		if *maxWait < 0 {
-			return exitf(2, "%s: --max-wait must be 0 or more", name)
-		}
-		if *maxWait > 170 {
-			return exitf(2, "%s: --max-wait must be at most 170 seconds (Claude Code moves a foreground Bash call to the background after 180 s); use 150, the default", name)
+		if err := checkMaxWait(name, *maxWait); err != nil {
+			return err
 		}
 		cfg, err := loadConfig()
 		if err != nil {
@@ -191,11 +200,18 @@ func newPlanLintCmd() *cobra.Command {
 			if err := plan.CheckInterfaceLoad(p); err != nil {
 				return planFailure(name, err)
 			}
+			if err := plan.CheckVerification(p, formal.Infos()); err != nil {
+				return planFailure(name, err)
+			}
 		}
 
 		if *pkgID == "" {
 			warnings := plan.LintSkeleton(p)
 			printPlanWarnings(out, warnings)
+			install, reasons := verify.MissingTools(root, p, nil)
+			for i := range install {
+				fmt.Fprintf(out, "plan-install: %s: %s\n", reasons[i], install[i])
+			}
 			var light, standard, deep int
 			for _, pkg := range p.Packages {
 				switch pkg.Cls {
@@ -239,7 +255,7 @@ func newPlanLintCmd() *cobra.Command {
 }
 
 // planDirCmd creates a plan's durable directory and prints the paths in it.
-// Nothing else is created: the specs, probes and answers are made by the
+// Nothing else is created: the specs, frozen files and answers are made by the
 // steps that write them.
 func planDirCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -261,8 +277,8 @@ func planDirCmd() *cobra.Command {
 		return writeJSONLine(cmd.OutOrStdout(), map[string]string{
 			"answers": filepath.Join(dir, "answers"),
 			"dir":     dir,
+			"frozen":  plan.FrozenDir(filepath.Join(dir, "plan.json")),
 			"plan":    filepath.Join(dir, "plan.json"),
-			"probes":  filepath.Join(dir, "probes"),
 			"specs":   filepath.Join(dir, "specs"),
 			"state":   filepath.Join(dir, "state.json"),
 		})

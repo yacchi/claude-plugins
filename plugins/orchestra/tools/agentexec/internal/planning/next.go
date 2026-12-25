@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 )
@@ -52,7 +53,7 @@ type Writer struct {
 }
 
 type Step struct {
-	Step        string   `json:"step"`             // skeleton | specs | integrate | wait | done | stuck
+	Step        string   `json:"step"`             // skeleton | specs | integrate | verify | install | review | wait | done | stuck
 	Plan        string   `json:"plan"`             // absolute
 	Agent       string   `json:"agent,omitempty"`  // skeleton: PlannerAgent; specs: WriterAgent; integrate: IntegratorAgent
 	Model       string   `json:"model,omitempty"`  // skeleton; integrate
@@ -66,6 +67,7 @@ type Step struct {
 	EstTotal    int      `json:"est_total,omitempty"`
 	EstCritical int      `json:"est_critical,omitempty"`
 	Warnings    []string `json:"warnings,omitempty"` // done: plan.Lint messages as "<pkg>: <msg>" or "<msg>"
+	Install     []string `json:"install,omitempty"`  // install: the commands the user runs
 }
 
 // EntryHash is the sha256 of everything a spec writer works from, so a spec
@@ -86,15 +88,16 @@ func EntryHash(p *plan.Plan, pkg plan.Package) string {
 		ifaces = append(ifaces, ifaceText{id, text})
 	}
 	entry := struct {
-		Cls          string      `json:"cls"`
-		DependsOn    []string    `json:"depends_on"`
-		FilesOwned   []string    `json:"files_owned"`
-		EstSeconds   float64     `json:"est_seconds"`
-		Verification string      `json:"verification"`
-		Brief        string      `json:"brief"`
-		Risks        []string    `json:"risks"`
-		Interfaces   []ifaceText `json:"interfaces"`
-	}{pkg.Cls, pkg.DependsOn, pkg.FilesOwned, pkg.EstSeconds, pkg.Verification, pkg.Brief, pkg.Risks, ifaces}
+		Cls              string      `json:"cls"`
+		DependsOn        []string    `json:"depends_on"`
+		FilesOwned       []string    `json:"files_owned"`
+		EstSeconds       float64     `json:"est_seconds"`
+		Verification     string      `json:"verification"`
+		Brief            string      `json:"brief"`
+		Risks            []string    `json:"risks"`
+		Interfaces       []ifaceText `json:"interfaces"`
+		SpecVerification string      `json:"spec_verification,omitempty"`
+	}{pkg.Cls, pkg.DependsOn, pkg.FilesOwned, pkg.EstSeconds, pkg.Verification, pkg.Brief, pkg.Risks, ifaces, verificationKey(p, pkg)}
 	data, _ := json.Marshal(entry)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -124,6 +127,11 @@ func Next(cfg *config.Resolved, planPath string, in NextInput, now time.Time) (S
 		step, err = nextDecide(cfg, planPath, in, now, &st)
 		if err != nil {
 			return err
+		}
+		// A missing tool is reported early; an install step already names it.
+		if p, perr := plan.LoadSkeleton(planPath); perr == nil && step.Step != "install" {
+			root, _ := gitx.RepoRoot(st.Repo)
+			step = withInstall(step, p, root)
 		}
 		return Save(planPath, st)
 	})
@@ -155,10 +163,8 @@ func nextDecide(cfg *config.Resolved, planPath string, in NextInput, now time.Ti
 	if st.Integration != nil && slices.Contains(in.Returned, integrateID) {
 		st.Integration.InFlight = false
 	}
+	verifyReturned(st, in.Returned)
 	for _, id := range in.Returned {
-		if id == integrateID {
-			continue
-		}
 		for pkgID, rec := range st.Specs {
 			if writerKey(pkgID, rec) == id {
 				rec.InFlight = false
@@ -203,6 +209,9 @@ func nextDecide(cfg *config.Resolved, planPath string, in NextInput, now time.Ti
 
 	p, err := plan.LoadSkeleton(planPath)
 	if err != nil {
+		return nextContinueSkeleton(abs, st, err.Error(), continueNote), nil
+	}
+	if err := plan.CheckVerification(p, formal.Infos()); err != nil && !st.Done {
 		return nextContinueSkeleton(abs, st, err.Error(), continueNote), nil
 	}
 	normalizeWriters(p, st, abs, P.Writer)
@@ -274,7 +283,7 @@ func nextDecide(cfg *config.Resolved, planPath string, in NextInput, now time.Ti
 		integReissue = &step
 	}
 
-	live := len(running)
+	live := len(running) + verifyLive(st, now)
 	if integrating {
 		live++
 	}
@@ -296,7 +305,7 @@ func nextDecide(cfg *config.Resolved, planPath string, in NextInput, now time.Ti
 	if st.Integration != nil && st.Integration.Hash == hash {
 		problems := integrationProblems(p, abs)
 		if len(problems) == 0 {
-			return nextFinal(abs, planPath, st, continueNote)
+			return closePlan(abs, planPath, p, st, in, P.WritersConcurrent, now, continueNote)
 		}
 		rec := st.Integration
 		if rec.Attempts >= MaxSpecAttempts {
@@ -385,7 +394,7 @@ func nextDecide(cfg *config.Resolved, planPath string, in NextInput, now time.Ti
 	// One writer that wrote every spec leaves nothing to reconcile, and a
 	// leftover plan an older version marked done stays done.
 	if (st.Done && st.Integration == nil) || singleWriter(p, st) {
-		return nextFinal(abs, planPath, st, continueNote)
+		return closePlan(abs, planPath, p, st, in, P.WritersConcurrent, now, continueNote)
 	}
 	st.Done = false
 	effort, reasons := integratorEffort(p, st)
@@ -685,6 +694,18 @@ func integrationProblems(p *plan.Plan, abs string) []string {
 	return problems
 }
 
+// closePlan runs stage 5, then the closing checks; a plan an older version marked done (no manifest) skips the stage.
+func closePlan(abs, planPath string, p *plan.Plan, st *State, in NextInput, limit int, now time.Time, continueNote string) (Step, error) {
+	frozen, _ := plan.LoadFreeze(planPath)
+	if !st.Done || st.Integration != nil || frozen != nil {
+		if step, ok, err := nextVerify(planPath, abs, p, st, in, limit, now); ok || err != nil {
+			st.Done = false
+			return step, err
+		}
+	}
+	return nextFinal(abs, planPath, st, continueNote)
+}
+
 // nextFinal runs the checks that close a plan and reports it done.
 func nextFinal(abs, planPath string, st *State, continueNote string) (Step, error) {
 	full, err := plan.Load(planPath)
@@ -757,7 +778,7 @@ func nextEscalations(abs string, p *plan.Plan, st *State, live int, reissue []Wr
 		}
 		reasons = append(reasons, e.id+": "+renamed)
 	}
-	note := "Spec writers escalated the packages in reasons; each file says why. Revise the skeleton at " + abs +
+	note := "Spec writers, the integrator or a verifier escalated the packages in reasons; each file says why. Revise the skeleton at " + abs +
 		" in place for them. Do not run agent-exec plan review again."
 	return nextSkeleton(abs, st, reasons, note), true, nil
 }

@@ -1,0 +1,175 @@
+package runner
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/verify"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
+)
+
+// seenAs maps a package's stored status to the model's. Any other status means
+// that the runner is still busy with it.
+var seenAs = map[string]string{"integrated": "integrated", "needs": "failed", "pending": "pending"}
+
+// replayDiff is the first step the real runner did not take as the model did.
+type replayDiff struct {
+	Run      string            `json:"run"`
+	Step     int               `json:"step"`
+	Action   string            `json:"action"`
+	Picks    map[string]string `json:"picks"`
+	Expected string            `json:"expected"`
+	Actual   string            `json:"actual"`
+}
+
+// replayModelRun makes the environment's steps of r happen to the real runner
+// and compares, after each, what the runner did with what the model says. wait
+// is how long the runner may take for one step. nil: the same all the way.
+func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
+	p := r.Steps[0].State.plan()
+	w, x := schedRepo(t, p)
+	done := startRunner(t, w, x, p.Width)
+	var over *schedEnd
+
+	observe := func() map[string]string {
+		got := map[string]string{}
+		st, err := (&state.Store{Path: w.statePath}).Load()
+		if err != nil {
+			return got // not written yet
+		}
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		for _, id := range p.IDs {
+			if _, ok := x.running[id]; ok {
+				got[id] = "running"
+			} else if ps := st.Packages[id]; ps != nil {
+				got[id] = seenAs[ps.Status]
+			}
+		}
+		return got
+	}
+	describe := func(status map[string]string, ended bool) string {
+		return fmt.Sprintf("packages %v, run ended: %v", status, ended)
+	}
+	settle := func(want modelState) (expected, actual string) {
+		for deadline := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
+			select {
+			case e := <-done:
+				over = &e
+			default:
+			}
+			got := observe()
+			same := (over != nil) == want.Ended
+			for _, id := range p.IDs {
+				same = same && got[id] == want.Status[id]
+			}
+			if same {
+				x.mu.Lock()
+				defer x.mu.Unlock()
+				for _, id := range p.IDs {
+					if want.Status[id] == "running" && !slices.Equal(x.sees[id], want.Sees[id]) {
+						return fmt.Sprintf("%s starts from a tree with the work of %v", id, want.Sees[id]),
+							fmt.Sprintf("%s started from a tree with the work of %v", id, x.sees[id])
+					}
+				}
+				return "", ""
+			}
+			if time.Now().After(deadline) {
+				return describe(want.Status, want.Ended), describe(got, over != nil)
+			}
+		}
+	}
+	// finish lets whatever still runs end, so that no goroutine outlives the case.
+	finish := func() {
+		_ = state.RequestStop(w.statePath, "replay over")
+		for limit := time.Now().Add(20 * time.Second); over == nil && time.Now().Before(limit); {
+			for _, id := range p.IDs {
+				x.end(id, endFailed)
+			}
+			select {
+			case e := <-done:
+				over = &e
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	for i, s := range r.Steps {
+		diff := &replayDiff{Run: r.ID, Step: i, Action: s.Action, Picks: s.Picks}
+		switch s.Action {
+		case "init":
+		case "replayFinish":
+			if !x.end(s.Picks["p"], s.Picks["how"]) {
+				diff.Expected, diff.Actual = s.Picks["p"]+" runs", s.Picks["p"]+" does not run"
+				finish()
+				return diff
+			}
+		case "replayStop":
+			if err := state.RequestStop(w.statePath, "test"); err != nil {
+				t.Fatal(err)
+			}
+		case "replayResume":
+			over = nil
+			done = startRunner(t, w, x, p.Width)
+		default:
+			t.Fatalf("%s: unknown action %q", r.ID, s.Action)
+		}
+		if diff.Expected, diff.Actual = settle(s.State); diff.Expected != "" {
+			finish()
+			return diff
+		}
+	}
+	finish()
+	return nil
+}
+
+// TestSchedulerReplay ties the checked model to the code: every run in
+// model/runs.jsonl happens to the real runner, which must do what the model
+// did. The runs of a broken model are the other way round: the runner must not
+// follow them, or this test compares nothing.
+func TestSchedulerReplay(t *testing.T) {
+	variant, full := schedVariant()
+	runs := loadModelRuns(t, variant)
+	// A slow machine must not look like a wrong step. For a broken variant the
+	// difference is expected, and the first one ends the test.
+	wait := 30 * time.Second
+	if variant != "reference" {
+		wait = 10 * time.Second
+	}
+	if !full {
+		// A few runs of the design, and one a wrong scheduler would make.
+		byClass := map[string]bool{}
+		runs = slices.DeleteFunc(runs, func(r modelRun) bool {
+			seen := byClass[r.Reach]
+			byClass[r.Reach] = true
+			return seen
+		})
+		t.Run("ignoreDependency", func(t *testing.T) {
+			if replayModelRun(t, loadModelRuns(t, "ignoreDependency")[0], 5*time.Second) == nil {
+				t.Error("the runner followed a run that starts a package before its dependency")
+			}
+		})
+	}
+	classes, n := map[string]int{}, 0
+	var diff *replayDiff
+	for _, r := range runs {
+		t.Run(r.ID, func(t *testing.T) { diff = replayModelRun(t, r, wait) })
+		n++
+		if r.Reach != "" {
+			classes[r.Reach]++
+		}
+		if diff != nil {
+			break
+		}
+	}
+	rec := verify.Record{Outcome: "no-counterexample", Cases: n, Classes: classes}
+	if diff != nil {
+		rec.Outcome, rec.Counterexample = "refuted", diff
+		t.Errorf("%s step %d (%s %v): the model says %s; the runner: %s", diff.Run, diff.Step, diff.Action, diff.Picks, diff.Expected, diff.Actual)
+	}
+	for _, p := range []string{"P1", "P2", "P4", "P5", "P6", "P7"} {
+		rec.Property = p
+		schedRecord(t, rec)
+	}
+}

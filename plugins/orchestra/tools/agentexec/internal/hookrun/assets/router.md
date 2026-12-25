@@ -18,8 +18,8 @@ open-ended build, and it expires the moment the work outgrows what you held.
 ORCHESTRATED — anything else, and WHENEVER IN DOUBT.
 → Load the `orchestra:run` skill and follow it (without an opt-in, only the
   one-task case of WORKFLOW OPT-IN below applies): decompose, write contracts,
-  delegate to cheap workers with adversarial verifiers, take back only
-  structured verdicts.
+  delegate to cheap workers with machine gates and one judgement review,
+  take back only structured verdicts.
 → Decomposition beyond a handful of tasks: planner first. Do not plan it
   yourself; run `agent-exec plan next` and spawn exactly what it answers
   (`orchestra:run` §14), then run the plan it leaves.

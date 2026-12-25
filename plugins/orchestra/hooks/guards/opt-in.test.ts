@@ -74,6 +74,16 @@ describe('opt-in', () => {
         expect((await optInSpawn($, 'general-purpose')).deny, 'generic in the next turn').toBeUndefined()
     })
 
+    test('without an opt-in, the verifier is denied; a typed /orchestra:run lifts it', async ($, on) => {
+        optInHost(on)
+        await submitPrompt($, 'fix it')
+        await beginTurn($, 't1')
+        expect((await optInSpawn($, 'orchestra:orchestra-verifier')).deny).toContain('no opt-in for orchestrated work')
+        await submitPrompt($, '/orchestra:run x', { command: { name: 'orchestra:run', args: 'x' } })
+        await beginTurn($, 't2')
+        expect((await optInSpawn($, 'orchestra:orchestra-verifier')).deny).toBeUndefined()
+    })
+
     test('a typed /orchestra:run opts in for the session', async ($, on) => {
         optInHost(on)
         await submitPrompt($, '/orchestra:run x', { command: { name: 'orchestra:run', args: 'x' } })

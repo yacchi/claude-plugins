@@ -473,10 +473,16 @@ func (r *runner) verifyFast(pid string) {
 
 func (r *runner) verify(pid string) {
 	if r.verifyMode == "final" {
-		r.verifyFast(pid)
+		if !r.refuseFrozen(pid) {
+			r.verifyFast(pid)
+		}
 		return
 	}
 	for round := 0; round < 2; round++ {
+		// Also covers a self-verify correction that touched a frozen file.
+		if r.refuseFrozen(pid) {
+			return
+		}
 		c := r.check(pid)
 		if fl := c.flaky(); len(fl) > 0 {
 			r.emit("flaky", pid, map[string]any{"check": "self-verify", "files": fl})

@@ -2,16 +2,21 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/planning"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/statusfile"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 )
 
 const planTestIface = `{"id":"i","path":"i.txt"}`
@@ -32,7 +37,8 @@ func planTestDir(t *testing.T) string {
 // planTestPkg is a skeleton entry for package id that uses interface i.
 func planTestPkg(id, cls string) string {
 	return fmt.Sprintf(`{"id":%q,"spec":"specs/%s.md","cls":%q,"brief":"b","risks":[],`+
-		`"est_seconds":60,"files_owned":["%s.go"],"verification":"go test ./%s/...","interfaces":["i"]}`, id, id, cls, id, id)
+		`"est_seconds":60,"files_owned":["%s.go"],"verification":"go test ./%s/...","interfaces":["i"],`+
+		`"existing_checks":"the package's tests cover it"}`, id, id, cls, id, id)
 }
 
 // planTestWrite writes plan.json into dir and returns its path.
@@ -386,7 +392,7 @@ func TestPlanDirPrintsPaths(t *testing.T) {
 		"answers": filepath.Join(d, "answers"),
 		"dir":     d,
 		"plan":    filepath.Join(d, "plan.json"),
-		"probes":  filepath.Join(d, "probes"),
+		"frozen":  plan.FrozenDir(filepath.Join(d, "plan.json")),
 		"specs":   filepath.Join(d, "specs"),
 		"state":   filepath.Join(d, "state.json"),
 	}
@@ -401,7 +407,7 @@ func TestPlanDirPrintsPaths(t *testing.T) {
 	if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
 		t.Fatalf("plan directory not created: %v", err)
 	}
-	for _, name := range []string{"specs", "probes", "answers", "plan.json"} {
+	for _, name := range []string{"specs", "frozen", "answers", "plan.json"} {
 		if _, err := os.Stat(filepath.Join(d, name)); err == nil {
 			t.Errorf("%s created by plan dir; only the directory itself should be", name)
 		}
@@ -417,5 +423,108 @@ func TestPlanDirRefusesBadID(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.PlansDir()); !os.IsNotExist(err) {
 		t.Errorf("plans directory created for a bad id: %v", err)
+	}
+}
+
+// planWireFake is a formal tool that is never installed, so the lint can name
+// its install command without any real tool on the machine.
+type planWireFake struct{}
+
+func (planWireFake) Info() plan.ToolInfo {
+	return plan.ToolInfo{ID: "fakewire", Means: []string{"model-check"}}
+}
+
+func (planWireFake) Version() string { return "1" }
+
+func (planWireFake) Parts(goos, goarch string) []formal.Part { return nil }
+
+func (planWireFake) Locate(dir string) (formal.Located, error) {
+	return formal.Located{}, &formal.Missing{Tool: "fakewire", Version: "1", Why: "not installed",
+		Install: "agent-exec tools install fakewire", Bytes: 1000000}
+}
+
+func (planWireFake) Check(ctx context.Context, l formal.Located, j formal.Job) []formal.Result {
+	return nil
+}
+
+var planWireRegisterOnce sync.Once
+
+// planWirePlan writes a plan whose property P1 is established by a model check
+// with the fakewire tool and by a plain test. Its one package names P1 and its
+// spec is written, so only the missing tool can make the lint speak.
+func planWirePlan(t *testing.T) string {
+	t.Helper()
+	planWireRegisterOnce.Do(func() { formal.Register(planWireFake{}) })
+	dir := t.TempDir()
+	for _, sub := range []string{"specs", "spec"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	landWrite(t, filepath.Join(dir, "spec", "a.txt"), "a\n")
+	landWrite(t, filepath.Join(dir, "specs", "a.md"), "# a\n")
+	body := `{"commit_message":"feat: x",
+ "requirements":[{"id":"R1","text":"a"}],
+ "properties":[{"id":"P1","requirement":"R1","text":"b","by":[{"means":"model-check","check":"m"},{"means":"tests","check":"t"}]}],
+ "spec_checks":[{"id":"m","tool":"fakewire","source":"spec/a.txt","files":["spec/"],"bound":"two","claims":[{"property":"P1","name":"c"}],"broken":["b"],"reach":["r"]},{"id":"t","run":"true"}],
+ "interfaces":[],
+ "packages":[{"id":"a","spec":"specs/a.md","cls":"light","brief":"b","risks":[],"est_seconds":60,"files_owned":["a.go"],"verification":"true","interfaces":[],"properties":["P1"]}]}`
+	file := filepath.Join(dir, "plan.json")
+	landWrite(t, file, body)
+	return file
+}
+
+func TestPlanLintVerificationFailsOnlyTheSkeleton(t *testing.T) {
+	hookCmdIsolate(t)
+	file := planVerifyTestPlan(t, `[{"id":"P1","requirement":"R1","text":"b","by":[]}]`)
+	_, errb, code := planDirRun(t, "plan", "lint", "--plan", file)
+	if code != 3 {
+		t.Fatalf("plan lint exit = %d, want 3", code)
+	}
+	if !strings.Contains(errb, "property P1 has no means") {
+		t.Errorf("stderr %q does not name the property without means", errb)
+	}
+	if _, _, code := planDirRun(t, "plan", "lint", "--plan", file, "--package", "a"); code == 3 {
+		t.Errorf("plan lint --package exit = 3; the verification check runs on the skeleton only")
+	}
+}
+
+func TestPlanLintPrintsMissingToolBeforeTotals(t *testing.T) {
+	hookCmdIsolate(t)
+	file := planWirePlan(t)
+	out, errb, code := planDirRun(t, "plan", "lint", "--plan", file)
+	if code != 0 {
+		t.Fatalf("plan lint exit = %d, want 0 when only a tool is missing; stderr %q", code, errb)
+	}
+	want := "plan-install: spec check m needs fakewire 1, which is not ready: not installed (1 MB to download): agent-exec tools install fakewire"
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if !slices.Contains(lines, want) {
+		t.Errorf("stdout %q has no line %q", out, want)
+	}
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "plan: 1 packages (1 light, 0 standard, 0 deep)") {
+		t.Errorf("last stdout line %q is not the totals line", last)
+	}
+}
+
+func TestPlanStepStatusVerifyReviewInstall(t *testing.T) {
+	st := planning.State{ID: "p1", Repo: "r", Title: "T"}
+	for _, c := range []struct{ step, phase string }{{"verify", "verify"}, {"review", "review"}} {
+		ps := planStepStatus(st, planning.Step{Step: c.step, Packages: 2, EstTotal: 9, EstCritical: 4})
+		if ps.Status != "planning" || ps.Phase != c.phase {
+			t.Errorf("%s = status %q phase %q, want planning and %s", c.step, ps.Status, ps.Phase, c.phase)
+		}
+		if ps.Packages == nil || *ps.Packages != 2 || ps.EstTotal == nil || *ps.EstTotal != 9 || ps.EstCritical == nil || *ps.EstCritical != 4 {
+			t.Errorf("%s does not carry the packages and estimates", c.step)
+		}
+	}
+	ps := planStepStatus(st, planning.Step{Step: "install", Install: []string{"agent-exec tools install a", "agent-exec tools install b"}, Packages: 2, EstTotal: 9, EstCritical: 4})
+	if ps.Status != "needs-user" || ps.Phase != "" {
+		t.Errorf("install = status %q phase %q, want needs-user and no phase", ps.Status, ps.Phase)
+	}
+	if ps.Questions == nil || *ps.Questions != 2 {
+		t.Errorf("install questions = %v, want 2", ps.Questions)
+	}
+	if ps.Packages == nil || *ps.Packages != 2 || ps.EstTotal == nil || ps.EstCritical == nil {
+		t.Errorf("install does not carry the packages and estimates")
 	}
 }

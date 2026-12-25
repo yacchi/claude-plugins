@@ -36,6 +36,7 @@ const WORK = new Set([
     'orchestra-planner',
     'orchestra-spec-writer',
     'orchestra-spec-integrator',
+    'orchestra-verifier',
 ])
 const GENERIC = new Set(['', 'general-purpose', 'claude'])
 const USER_ORIGINS = new Set(['composer', 'bridge', 'sdk', 'slack-ping'])

@@ -1,0 +1,22 @@
+{"at":null,"detail":"","id":"ok","ok":true,"rule":null}
+{"at":1,"detail":"","id":"dep","ok":false,"rule":"dependency"}
+{"at":1,"detail":"","id":"overlap","ok":false,"rule":"overlap"}
+{"at":3,"detail":"","id":"stop","ok":false,"rule":"stop"}
+{"at":null,"detail":"","id":"grace","ok":true,"rule":null}
+{"at":null,"detail":"offset 0: expected: null","id":null,"ok":false,"rule":"parse"}
+{"at":1,"detail":"","id":"width-1","ok":false,"rule":"width"}
+{"at":null,"detail":"","id":"width-1-in-turn","ok":true,"rule":null}
+{"at":1,"detail":"","id":"sees-unfinished","ok":false,"rule":"malformed"}
+{"at":2,"detail":"","id":"failed-dependency","ok":false,"rule":"dependency"}
+{"at":null,"detail":"","id":"overlap-failed-before","ok":true,"rule":null}
+{"at":2,"detail":"","id":"overlap-finished-not-seen","ok":false,"rule":"overlap"}
+{"at":null,"detail":"","id":"overlap-finished-and-seen","ok":true,"rule":null}
+{"at":null,"detail":"","id":"src-and-src2","ok":true,"rule":null}
+{"at":1,"detail":"","id":"file-in-tree","ok":false,"rule":"overlap"}
+{"at":1,"detail":"","id":"tree-in-tree","ok":false,"rule":"overlap"}
+{"at":0,"detail":"","id":"finish-without-start","ok":false,"rule":"malformed"}
+{"at":2,"detail":"","id":"start-twice","ok":false,"rule":"malformed"}
+{"at":0,"detail":"","id":"unknown-package","ok":false,"rule":"malformed"}
+{"at":null,"detail":"","id":"stop-then-chosen","ok":true,"rule":null}
+{"at":3,"detail":"","id":"stop-then-dependent","ok":false,"rule":"stop"}
+{"at":3,"detail":"","id":"stop-then-freed-slot","ok":false,"rule":"stop"}

@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/checks"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/integrate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/verify"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
@@ -99,13 +101,14 @@ type failure struct{ name, excerpt string }
 
 // finalChecks runs the full checks on the integration tree: every check
 // item without `fast: true` over the files changed since the base, then
-// --full. ok is false when nothing is configured or the environment failed
-// (the run stopped).
+// --full, then the spec checks that are ready. ok is false when nothing is
+// configured or the environment failed (the run stopped).
 func (r *runner) finalChecks() ([]failure, bool) {
 	c := r.checksConfig()
 	items := c.itemsWhere(false)
 	full := r.opts.Full
-	if len(items) == 0 && full == "" {
+	specs := r.readySpecChecks()
+	if len(items) == 0 && full == "" && len(specs) == 0 {
 		return nil, false
 	}
 	fullLock.Lock()
@@ -142,7 +145,13 @@ func (r *runner) finalChecks() ([]failure, bool) {
 			failures = append(failures, failure{"full", res.Excerpt})
 		}
 	}
+	spec := r.runSpecChecks(specs)
+	failures = append(failures, spec.failures...)
 	r.cleanIntegration("full")
+	if spec.environment != "" {
+		r.specEnvironment(spec.environment)
+		return nil, false
+	}
 	status := "pass"
 	if len(failures) > 0 {
 		status = "fail"
@@ -316,6 +325,10 @@ func (r *runner) makeFixups(failures []failure, round int) []string {
 		lines := []string{fmt.Sprintf("# Fix-up %s (convergence round %d)", fid, round), "",
 			"Every package is integrated, but these full checks are red on the " +
 				"integration tree. Make them pass; stay inside files_owned; do not commit.", ""}
+		if frozen := frozenFiles(r.plan); len(frozen) > 0 {
+			lines = append(lines, "Frozen files stay as they are: "+strings.Join(frozen, ", ")+
+				". A wrong frozen spec is answered with ESCALATE, never by an edit.", "")
+		}
 		for _, f := range g.failures {
 			lines = append(lines, "## "+f.name, "", checks.FailureExcerpt(f.excerpt), "")
 		}
@@ -456,4 +469,158 @@ func (r *runner) hasHandedBack() bool {
 		}
 	}
 	return len(plan.Select(r.plan, view, unboundedWidth)) > 0
+}
+
+// --- spec checks ------------------------------------------------------------------------
+
+// specCheckUsers is the packages that name a property the check establishes.
+func (r *runner) specCheckUsers(c plan.SpecCheck) []string {
+	props := map[string]bool{}
+	for _, prop := range r.plan.Properties {
+		for _, ev := range prop.By {
+			if ev.Check == c.ID {
+				props[prop.ID] = true
+			}
+		}
+	}
+	var out []string
+	for _, pkg := range r.plan.Packages {
+		for _, pid := range pkg.Properties {
+			if props[pid] {
+				out = append(out, pkg.ID)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// readySpecChecks is the plan's spec checks that run now: those with a command
+// and a package using them, once every package using them is integrated. A
+// check that is not ready is recorded as a verify-skip event, each time.
+func (r *runner) readySpecChecks() []plan.SpecCheck {
+	view := r.statusView()
+	var ready []plan.SpecCheck
+	for _, c := range r.plan.SpecChecks {
+		if c.Run == "" {
+			continue
+		}
+		users := r.specCheckUsers(c)
+		if len(users) == 0 {
+			continue
+		}
+		var waiting []string
+		for _, pid := range users {
+			if view[pid] != "integrated" {
+				waiting = append(waiting, pid)
+			}
+		}
+		if len(waiting) > 0 {
+			r.event("verify-skip", "", "spec check "+c.ID+" not run: not integrated: "+strings.Join(waiting, ", "))
+			continue
+		}
+		ready = append(ready, c)
+	}
+	return ready
+}
+
+// allIntegrated is whether every package of the plan is integrated now.
+func (r *runner) allIntegrated() bool {
+	view := r.statusView()
+	for _, pkg := range r.plan.Packages {
+		if view[pkg.ID] != "integrated" {
+			return false
+		}
+	}
+	return true
+}
+
+// specRound is what one run of the spec checks found: the checks that did
+// not pass, and the excerpt of those that could not run at all ("" if none).
+type specRound struct {
+	failures    []failure
+	environment string
+}
+
+// runSpecChecks runs the checks in plan order in the integration tree and
+// records every result as a verify event. A check with a result that did not
+// pass is one failure named verify:<id>. Called with fullLock and intLock held.
+func (r *runner) runSpecChecks(checks []plan.SpecCheck) specRound {
+	var out specRound
+	var environment []string
+	for _, c := range checks {
+		results := verify.Implementation(r.intPath, r.plan, c)
+		var failed, notRun bool
+		for _, res := range results {
+			if line, err := fsutil.MarshalJSON(res); err == nil {
+				r.event("verify", "", string(line))
+			}
+			failed = failed || !res.Passed()
+			notRun = notRun || res.Outcome == formal.NotRun
+		}
+		if failed {
+			out.failures = append(out.failures, failure{"verify:" + c.ID, verify.Excerpt(results)})
+		}
+		if notRun {
+			environment = append(environment, verify.Excerpt(results))
+		}
+	}
+	out.environment = strings.Join(environment, "\n")
+	return out
+}
+
+// specEnvironment ends the run because a spec check could not run. That is
+// the environment's failure, not a defect a fix-up package could repair.
+func (r *runner) specEnvironment(excerpt string) {
+	r.need("", "environment", "spec checks: could not run\n"+excerpt)
+	r.emit("environment", "", map[string]any{"sha": nullable(r.intHead()), "excerpt": excerpt})
+	r.stop("environment: spec checks could not run")
+}
+
+// gatedSpecChecks runs the ready spec checks once the gated loop is through,
+// when every package is integrated. A red check is a need for the instructor
+// and stops the run.
+func (r *runner) gatedSpecChecks() {
+	ready := r.readySpecChecks()
+	if len(ready) == 0 || r.stopped() || r.isUnavailable() || !r.allIntegrated() {
+		return
+	}
+	if state.StopRequested(r.statePath) {
+		r.stop("stop requested")
+		return
+	}
+	fullLock.Lock()
+	defer fullLock.Unlock()
+	trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
+	defer r.intLock.Unlock()
+	if f := r.ensureFailure(r.intPath); f != nil {
+		r.need("", "environment", "spec checks: ensure failed\n"+f.excerpt)
+		r.emit("environment", "", map[string]any{"sha": nullable(r.intHead()), "excerpt": f.excerpt})
+		r.stop("environment: ensure failed before the spec checks")
+		return
+	}
+	round := r.runSpecChecks(ready)
+	r.cleanIntegration("spec-checks")
+	if round.environment != "" {
+		r.specEnvironment(round.environment)
+		return
+	}
+	if len(round.failures) == 0 {
+		return
+	}
+	parts := make([]string, len(round.failures))
+	for i, f := range round.failures {
+		parts[i] = fmt.Sprintf("## %s\n%s", f.name, f.excerpt)
+	}
+	r.need("", "post-integration", "spec checks red:\n"+strings.Join(parts, "\n\n"))
+	r.stop("spec checks red")
+}
+
+// frozenFiles is every frozen file of the plan's spec checks, in plan order.
+func frozenFiles(p *plan.Plan) []string {
+	var out []string
+	for _, c := range p.SpecChecks {
+		out = append(out, c.Files...)
+	}
+	return out
 }
