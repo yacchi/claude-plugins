@@ -172,7 +172,7 @@ Other kinds include `escalate`, `conflict`, `self-verify`, `post-integration`, `
 
 | Status | Meaning |
 |---|---|
-| `planning` | Planner or spec writers are working. |
+| `planning` | Planner, spec writers or the spec integrator are working. |
 | `done` | Plan finished. |
 | `needs-user` | Open questions wait for the user. |
 | `failed` | Planning failed. |

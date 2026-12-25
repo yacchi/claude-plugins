@@ -25,7 +25,7 @@ func checkRemovedFanoutKeys(path string, layer map[string]any) error {
 	for _, k := range removedFanoutKeys {
 		if _, set := fanout[k[0]]; set {
 			return fmt.Errorf("%s: enforcement.fanout.%s was removed in orchestra 0.95.0: the child budget counts model requests, not tool calls. "+
-				"Rename it to enforcement.fanout.%s (same defaults: 15 / 8 / 40) and review the number, since one request may make several tool calls", path, k[0], k[1])
+				"Rename it to enforcement.fanout.%s (same defaults: 15 / 8 / 80) and review the number, since one request may make several tool calls", path, k[0], k[1])
 		}
 	}
 	return nil

@@ -33,7 +33,7 @@ func newPlanNextCmd() *cobra.Command {
 	id := cmd.Flags().String("id", "", "the plan's id on the status page (letters, digits, - and _; up to 64)")
 	repo := cmd.Flags().String("repo", "", "the repository the plan is for")
 	title := cmd.Flags().String("title", "", "the plan's title on the status page")
-	returned := cmd.Flags().StringArray("returned", nil, "a package whose spec writer has returned (repeatable)")
+	returned := cmd.Flags().StringArray("returned", nil, "a spec writer's id, or @integrate (repeatable)")
 	answers := cmd.Flags().String("answers", "", "file holding the user's answers to the planner's open questions")
 
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -91,7 +91,7 @@ func planStepStatus(st planning.State, step planning.Step) planStatus {
 	switch step.Step {
 	case "skeleton":
 		ps.Status, ps.Phase = "planning", "explore"
-	case "specs", "wait":
+	case "specs", "integrate", "wait":
 		ps.Status, ps.Phase = "planning", "specs"
 		ps.Packages, ps.EstTotal, ps.EstCritical = intPtr(step.Packages), intPtr(step.EstTotal), intPtr(step.EstCritical)
 	case "done":

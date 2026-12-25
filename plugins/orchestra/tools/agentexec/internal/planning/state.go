@@ -1,5 +1,5 @@
-// Package planning sequences orchestra's three planning stages (skeleton,
-// Codex review, spec writers) from files beside the plan, so the instructor
+// Package planning sequences orchestra's four planning stages (skeleton,
+// Codex review, spec writers, spec integrator) from files beside the plan, so the instructor
 // follows `agent-exec plan next` instead of judging stages itself.
 package planning
 
@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	PlannerAgent = "orchestra:orchestra-planner"
-	WriterAgent  = "orchestra:orchestra-spec-writer"
+	PlannerAgent    = "orchestra:orchestra-planner"
+	WriterAgent     = "orchestra:orchestra-spec-writer"
+	IntegratorAgent = "orchestra:orchestra-spec-integrator"
 )
 
-// For /d/plan.json: /d/plan.planning.json, /d/plan.review.json, /d/plan.review-prompt.md.
-// The stem is the base name minus one ".json" suffix (a name without it is kept whole).
+// For /d/plan.json: /d/plan.planning.json, /d/plan.review.json, /d/plan.review-prompt.md,
+// /d/plan.integration.md. The stem is the base name minus one ".json" suffix (a name without it is kept whole).
 func StatePath(planPath string) string {
 	return sibling(planPath, ".planning.json")
 }
@@ -30,6 +31,11 @@ func ReviewPath(planPath string) string {
 
 func PromptPath(planPath string) string {
 	return sibling(planPath, ".review-prompt.md")
+}
+
+// IntegrationPath is the report the integrator writes beside the plan.
+func IntegrationPath(planPath string) string {
+	return sibling(planPath, ".integration.md")
 }
 
 func sibling(planPath, suffix string) string {
@@ -62,6 +68,18 @@ type SpecRecord struct {
 	Writer   *Writer `json:"writer,omitempty"` // the writer exactly as issued; nil in state from before 0.93.0
 }
 
+// IntegrationRecord is the integrator plan next issued for the spec hash in Hash.
+type IntegrationRecord struct {
+	Hash     string   `json:"hash"`     // integrationHash when issued
+	Attempts int      `json:"attempts"` // integrator runs issued for this hash
+	InFlight bool     `json:"in_flight"`
+	IssuedAt int64    `json:"issued_at"` // unix seconds
+	Model    string   `json:"model"`
+	Effort   string   `json:"effort"`
+	Reasons  []string `json:"reasons"`
+	Prompt   string   `json:"prompt"`
+}
+
 // State is <plan stem>.planning.json.
 type State struct {
 	Version       int                   `json:"version"` // 1
@@ -76,6 +94,7 @@ type State struct {
 	Revisions     int                   `json:"revisions"`      // escalation revisions issued
 	Review        *Review               `json:"review"`
 	Specs         map[string]SpecRecord `json:"specs"`
+	Integration   *IntegrationRecord    `json:"integration,omitempty"`
 	Done          bool                  `json:"done"`
 }
 

@@ -82,10 +82,7 @@ func validateTiers(values map[string]any) error {
 
 // planningKeys are the keys the planning section may hold, in the order the
 // allowed-keys message lists them.
-var planningKeys = []string{"redo", "spec_writers", "writers_concurrent", "review", "redo_when"}
-
-// planningClasses are the package classes planning.spec_writers may key.
-var planningClasses = []string{"light", "standard", "deep"}
+var planningKeys = []string{"redo", "writer", "writers_concurrent", "review", "redo_when"}
 
 // redoWhenKeys are the redo gate thresholds planning.redo_when may hold.
 var redoWhenKeys = []string{"structural_findings", "deep_packages", "interface_users"}
@@ -105,12 +102,12 @@ type RedoWhen struct {
 
 // PlanningConfig is tiers.planner plus the planning section.
 type PlanningConfig struct {
-	Skeleton          PlanningTier            // tiers.planner
-	Redo              PlanningTier            // planning.redo
-	SpecWriters       map[string]PlanningTier // planning.spec_writers, keyed light/standard/deep
-	WritersConcurrent int                     // planning.writers_concurrent; 0 = no cap
-	Review            bool                    // planning.review
-	RedoWhen          RedoWhen                // planning.redo_when
+	Skeleton          PlanningTier // tiers.planner
+	Redo              PlanningTier // planning.redo
+	Writer            PlanningTier // planning.writer: every spec writer, whatever the package class
+	WritersConcurrent int          // planning.writers_concurrent; 0 = no cap
+	Review            bool         // planning.review
+	RedoWhen          RedoWhen     // planning.redo_when
 }
 
 // Planning reads tiers.planner and the planning section from the resolved
@@ -122,7 +119,7 @@ func Planning(r *Resolved) PlanningConfig {
 	cfg := PlanningConfig{
 		Skeleton:          PlanningTier{Model: model, Effort: effort},
 		Redo:              planningTier(r, "planning", "redo"),
-		SpecWriters:       map[string]PlanningTier{},
+		Writer:            planningTier(r, "planning", "writer"),
 		WritersConcurrent: planningIntAt(r, "planning", "writers_concurrent"),
 		Review:            review,
 		RedoWhen: RedoWhen{
@@ -130,11 +127,6 @@ func Planning(r *Resolved) PlanningConfig {
 			DeepPackages:       planningIntAt(r, "planning", "redo_when", "deep_packages"),
 			InterfaceUsers:     planningIntAt(r, "planning", "redo_when", "interface_users"),
 		},
-	}
-	for _, cls := range planningClasses {
-		if _, ok := r.Lookup("planning", "spec_writers", cls); ok {
-			cfg.SpecWriters[cls] = planningTier(r, "planning", "spec_writers", cls)
-		}
 	}
 	return cfg
 }
@@ -190,6 +182,9 @@ func validatePlanning(values map[string]any) error {
 	if !isObj {
 		return fmt.Errorf("invalid planning: must be an object")
 	}
+	if _, ok := planning["spec_writers"]; ok {
+		return fmt.Errorf("invalid planning: spec_writers was replaced by writer ({model, effort}, one tier for every class)")
+	}
 	for _, k := range slices.Sorted(maps.Keys(planning)) {
 		if !slices.Contains(planningKeys, k) {
 			return fmt.Errorf("invalid planning: unknown key %q (allowed: %s)",
@@ -201,8 +196,8 @@ func validatePlanning(values map[string]any) error {
 			return err
 		}
 	}
-	if writers, ok := planning["spec_writers"]; ok {
-		if err := validateSpecWriters(writers); err != nil {
+	if writer, ok := planning["writer"]; ok {
+		if err := validatePlanningTier("writer", writer); err != nil {
 			return err
 		}
 	}
@@ -245,28 +240,6 @@ func validatePlanningTier(path string, v any) error {
 	if !isString || !slices.Contains(tierEfforts, effort) {
 		return fmt.Errorf("invalid %s.effort %v: must be one of %s",
 			where, obj["effort"], strings.Join(tierEfforts, ", "))
-	}
-	return nil
-}
-
-// validateSpecWriters checks planning.spec_writers: every class is known
-// before any tier is checked.
-func validateSpecWriters(v any) error {
-	writers, isObj := v.(map[string]any)
-	if !isObj {
-		return fmt.Errorf("invalid planning.spec_writers: must be an object")
-	}
-	classes := slices.Sorted(maps.Keys(writers))
-	for _, cls := range classes {
-		if !slices.Contains(planningClasses, cls) {
-			return fmt.Errorf("invalid planning.spec_writers: unknown class %q (allowed: %s)",
-				cls, strings.Join(planningClasses, ", "))
-		}
-	}
-	for _, cls := range classes {
-		if err := validatePlanningTier("spec_writers."+cls, writers[cls]); err != nil {
-			return err
-		}
 	}
 	return nil
 }

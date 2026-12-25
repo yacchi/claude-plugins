@@ -18,12 +18,8 @@ func reviewTestConfig(plannerEffort string) *config.Resolved {
 	return &config.Resolved{Values: map[string]any{
 		"tiers": map[string]any{"planner": map[string]any{"model": "opus", "effort": plannerEffort}},
 		"planning": map[string]any{
-			"redo": map[string]any{"model": "opus", "effort": "max"},
-			"spec_writers": map[string]any{
-				"light":    map[string]any{"model": "sonnet", "effort": "medium"},
-				"standard": map[string]any{"model": "opus", "effort": "high"},
-				"deep":     map[string]any{"model": "opus", "effort": "max"},
-			},
+			"redo":               map[string]any{"model": "opus", "effort": "max"},
+			"writer":             map[string]any{"model": "sonnet", "effort": "medium"},
 			"writers_concurrent": int64(8),
 			"review":             true,
 			"redo_when": map[string]any{

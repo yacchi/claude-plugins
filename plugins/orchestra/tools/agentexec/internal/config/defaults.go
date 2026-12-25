@@ -333,11 +333,7 @@ func Defaults() map[string]any {
 		),
 		"planning", obj(
 			"redo", modelEffort("opus", "max"),
-			"spec_writers", obj(
-				"light", modelEffort("sonnet", "medium"),
-				"standard", modelEffort("sonnet", "high"),
-				"deep", modelEffort("opus", "max"),
-			),
+			"writer", modelEffort("sonnet", "high"),
 			"writers_concurrent", int64(8),
 			"review", true,
 			"redo_when", obj(
@@ -376,7 +372,7 @@ func Defaults() map[string]any {
 			"session_cleanup", "on",
 			"usage_guard", int64(95),
 			"usage_advise", int64(75),
-			"fanout", obj("children", int64(6), "concurrent", int64(2), "scout_requests", int64(15), "checker_requests", int64(8), "writer_requests", int64(40)),
+			"fanout", obj("children", int64(6), "concurrent", int64(2), "scout_requests", int64(15), "checker_requests", int64(8), "writer_requests", int64(80)),
 			"resume_max_tokens", int64(200000),
 			"resume_max_tokens_by_model", obj("haiku", int64(100000)),
 			"stall", obj("minutes", int64(20), "waiting_minutes", int64(10), "escalate_minutes", int64(15), "notify_after_handoffs", int64(2)),

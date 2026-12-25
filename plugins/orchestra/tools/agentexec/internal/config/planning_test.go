@@ -13,12 +13,8 @@ func frozenPlanning() map[string]any {
 			"planner": map[string]any{"model": "opus", "effort": "xhigh"},
 		},
 		"planning": map[string]any{
-			"redo": map[string]any{"model": "opus", "effort": "max"},
-			"spec_writers": map[string]any{
-				"light":    map[string]any{"model": "sonnet", "effort": "medium"},
-				"standard": map[string]any{"model": "opus", "effort": "high"},
-				"deep":     map[string]any{"model": "opus", "effort": "max"},
-			},
+			"redo":               map[string]any{"model": "opus", "effort": "max"},
+			"writer":             map[string]any{"model": "sonnet", "effort": "high"},
 			"writers_concurrent": int64(8),
 			"review":             true,
 			"redo_when": map[string]any{
@@ -36,13 +32,9 @@ func TestPlanningAcceptsFrozenBlock(t *testing.T) {
 		t.Fatalf("frozen block rejected: %v", err)
 	}
 	want := PlanningConfig{
-		Skeleton: PlanningTier{Model: "opus", Effort: "xhigh"},
-		Redo:     PlanningTier{Model: "opus", Effort: "max"},
-		SpecWriters: map[string]PlanningTier{
-			"light":    {Model: "sonnet", Effort: "medium"},
-			"standard": {Model: "opus", Effort: "high"},
-			"deep":     {Model: "opus", Effort: "max"},
-		},
+		Skeleton:          PlanningTier{Model: "opus", Effort: "xhigh"},
+		Redo:              PlanningTier{Model: "opus", Effort: "max"},
+		Writer:            PlanningTier{Model: "sonnet", Effort: "high"},
 		WritersConcurrent: 8,
 		Review:            true,
 		RedoWhen:          RedoWhen{StructuralFindings: 1, DeepPackages: 3, InterfaceUsers: 5},
@@ -63,23 +55,21 @@ func TestPlanningRejectsMalformedKeys(t *testing.T) {
 		},
 		"unknown key": {
 			planning: map[string]any{"fanout": int64(1)},
-			want:     `invalid planning: unknown key "fanout" (allowed: redo, spec_writers, writers_concurrent, review, redo_when)`,
+			want:     `invalid planning: unknown key "fanout" (allowed: redo, writer, writers_concurrent, review, redo_when)`,
 		},
 		"tier without effort": {
 			planning: map[string]any{"redo": map[string]any{"model": "opus"}},
 			want:     "invalid planning.redo.effort <nil>: must be one of low, medium, high, xhigh, max",
 		},
-		"unlisted spec writer model": {
-			planning: map[string]any{"spec_writers": map[string]any{
-				"light": map[string]any{"model": "haiku", "effort": "low"},
-			}},
-			want: "invalid planning.spec_writers.light.model haiku: must be one of opus, fable, sonnet",
+		"unlisted writer model": {
+			planning: map[string]any{"writer": map[string]any{"model": "haiku", "effort": "low"}},
+			want:     "invalid planning.writer.model haiku: must be one of opus, fable, sonnet",
 		},
-		"unknown class": {
+		"spec_writers replaced": {
 			planning: map[string]any{"spec_writers": map[string]any{
-				"heavy": map[string]any{"model": "opus", "effort": "max"},
+				"light": map[string]any{"model": "sonnet", "effort": "medium"},
 			}},
-			want: `invalid planning.spec_writers: unknown class "heavy" (allowed: light, standard, deep)`,
+			want: "invalid planning: spec_writers was replaced by writer ({model, effort}, one tier for every class)",
 		},
 		"fractional writers_concurrent": {
 			planning: map[string]any{"writers_concurrent": 2.5},
@@ -122,13 +112,12 @@ func TestPlanningWithoutSectionHasZeroValues(t *testing.T) {
 		"planner": map[string]any{"model": "sonnet", "effort": "high"},
 	}}
 	want := PlanningConfig{
-		Skeleton:    PlanningTier{Model: "sonnet", Effort: "high"},
-		SpecWriters: map[string]PlanningTier{},
+		Skeleton: PlanningTier{Model: "sonnet", Effort: "high"},
 	}
 	if got := Planning(&Resolved{Values: values}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Planning = %+v, want %+v", got, want)
 	}
-	if got := Planning(&Resolved{}); !reflect.DeepEqual(got, PlanningConfig{SpecWriters: map[string]PlanningTier{}}) {
+	if got := Planning(&Resolved{}); !reflect.DeepEqual(got, PlanningConfig{}) {
 		t.Fatalf("empty Resolved: Planning = %+v", got)
 	}
 }

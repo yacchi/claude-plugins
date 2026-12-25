@@ -67,18 +67,18 @@ describe('guard wiring', () => {
         expect(await requestStep($, 'wiring-scout2', 0)).toMatchObject({ turnId: 't', index: 0, toolUses: [] })
     })
 
-    test('fan-out: a spec writer is cut off after its 40th request, but Write and Edit are never denied', async ($, on) => {
+    test('fan-out: a spec writer is cut off after its 80th request, but Write and Edit are never denied', async ($, on) => {
         fakeHost(on, { sessionId: freshSession() })
         startAgent($, 'wiring-writer', 'orchestra:orchestra-spec-writer', '/w')
         const read = { tool: 'Read', file_path: '/w/a.ts' }
         const write = { tool: 'Write', file_path: '/w/spec.md', content: 'x' }
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 80; i++) {
             await requestStep($, 'wiring-writer', i)
             expect((await callTool($, 'wiring-writer', read)).deny, `read ${i + 1}`).toBeUndefined()
             expect((await callTool($, 'wiring-writer', write)).deny, `write ${i + 1}`).toBeUndefined()
         }
-        await requestStep($, 'wiring-writer', 40)
-        expect((await callTool($, 'wiring-writer', read)).deny).toContain('orchestra: request budget spent (40 model requests for an orchestra-spec-writer)')
+        await requestStep($, 'wiring-writer', 80)
+        expect((await callTool($, 'wiring-writer', read)).deny).toContain('orchestra: request budget spent (80 model requests for an orchestra-spec-writer)')
         expect((await callTool($, 'wiring-writer', write)).deny).toBeUndefined()
     })
 

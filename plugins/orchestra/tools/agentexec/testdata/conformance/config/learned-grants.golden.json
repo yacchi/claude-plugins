@@ -33,7 +33,7 @@
             "children": 6,
             "concurrent": 2,
             "scout_requests": 15,
-            "writer_requests": 40
+            "writer_requests": 80
           },
           "light_class": "off",
           "opus_generalist": "block",
@@ -163,19 +163,9 @@
             "structural_findings": 1
           },
           "review": true,
-          "spec_writers": {
-            "deep": {
-              "effort": "max",
-              "model": "opus"
-            },
-            "light": {
-              "effort": "medium",
-              "model": "sonnet"
-            },
-            "standard": {
-              "effort": "high",
-              "model": "sonnet"
-            }
+          "writer": {
+            "effort": "high",
+            "model": "sonnet"
           },
           "writers_concurrent": 8
         },
@@ -362,7 +352,7 @@
             "children": 6,
             "concurrent": 2,
             "scout_requests": 15,
-            "writer_requests": 40
+            "writer_requests": 80
           },
           "light_class": "off",
           "opus_generalist": "block",
@@ -492,19 +482,9 @@
             "structural_findings": 1
           },
           "review": true,
-          "spec_writers": {
-            "deep": {
-              "effort": "max",
-              "model": "opus"
-            },
-            "light": {
-              "effort": "medium",
-              "model": "sonnet"
-            },
-            "standard": {
-              "effort": "high",
-              "model": "sonnet"
-            }
+          "writer": {
+            "effort": "high",
+            "model": "sonnet"
           },
           "writers_concurrent": 8
         },
@@ -681,7 +661,7 @@
             "children": 6,
             "concurrent": 2,
             "scout_requests": 15,
-            "writer_requests": 40
+            "writer_requests": 80
           },
           "light_class": "off",
           "opus_generalist": "block",
@@ -811,19 +791,9 @@
             "structural_findings": 1
           },
           "review": true,
-          "spec_writers": {
-            "deep": {
-              "effort": "max",
-              "model": "opus"
-            },
-            "light": {
-              "effort": "medium",
-              "model": "sonnet"
-            },
-            "standard": {
-              "effort": "high",
-              "model": "sonnet"
-            }
+          "writer": {
+            "effort": "high",
+            "model": "sonnet"
           },
           "writers_concurrent": 8
         },
