@@ -34,7 +34,7 @@ export type FanoutConfig = {
     writer_requests: number,
 }
 
-const DEFAULTS: FanoutConfig = { children: 6, concurrent: 2, scout_requests: 15, checker_requests: 8, writer_requests: 40 }
+const DEFAULTS: FanoutConfig = { children: 6, concurrent: 2, scout_requests: 15, checker_requests: 8, writer_requests: 80 }
 
 const LIVE = new Set(['pending', 'running', 'waiting'])
 

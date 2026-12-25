@@ -53,7 +53,7 @@ tiers:
   # planning role (never routed): the instructor spawns `orchestra:orchestra-planner`
   # with this model and effort as `agent-exec plan next` answers; the planner writes
   # only the skeleton (plan.json), and `planning` below sets the review and the
-  # spec writers. model must be opus, fable or sonnet.
+  # spec writers and the integrator. model must be opus, fable or sonnet.
   planner:
     model: opus
     effort: xhigh
@@ -61,15 +61,14 @@ tiers:
   # add a DIFFERENT provider's eyes; see `priority.independent-review` below.
 
 # Planner stages (`agent-exec plan`): the skeleton is written by `tiers.planner`, then
-# a Codex review (stage 2) may send it back once to `redo`, then one spec writer per
-# package (stage 3) writes its spec. Defaults shown; `planning` is commented out.
+# a Codex review (stage 2) may send it back once to `redo`, then spec writers (stage 3)
+# write up to four packages each, then one integrator (stage 4, always opus, effort
+# from the plan) fixes the contradictions between the specs. Defaults shown; `planning`
+# is commented out.
 # planning:
 #   redo: {model: opus, effort: max}         # the one skeleton redo when the redo gate trips
-#   spec_writers:                            # stage 3 writer, by the package's cls
-#     light:    {model: sonnet, effort: medium}
-#     standard: {model: sonnet, effort: high}
-#     deep:     {model: opus, effort: max}
-#   writers_concurrent: 8                    # writers alive at once; 0 = no cap (a rolling cap)
+#   writer: {model: sonnet, effort: high}    # stage 3: every spec writer
+#   writers_concurrent: 8                    # writers alive at once (a writer, not a package); 0 = no cap
 #   review: true                             # stage 2 Codex review (independent-review class); false skips it
 #   redo_when:                               # redo gate thresholds; 0 turns one off
 #     structural_findings: 1                 # at least this many structural review findings
@@ -523,7 +522,7 @@ enforcement:
     concurrent: 2
     scout_requests: 15      # model requests per orchestra-scout
     checker_requests: 8     # model requests per orchestra-checker
-    writer_requests: 40     # model requests per orchestra-spec-writer; Write/Edit never denied
+    writer_requests: 80     # model requests per orchestra-spec-writer, across its packages; Write/Edit never denied
   # Never resume (SendMessage) a worker whose last context is at least floor(0.9 x cap) tokens;
   # the cap is the longest case-insensitive substring match in resume_max_tokens_by_model,
   # else resume_max_tokens. Haiku 5.5 prices above 100k input, and cache reads count against
