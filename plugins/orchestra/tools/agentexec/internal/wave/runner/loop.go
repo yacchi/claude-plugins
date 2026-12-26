@@ -118,7 +118,11 @@ func (r *runner) schedule(p *pool, running map[int]string) (progressed, halted b
 	}
 	reason := r.stopCheck()
 	if reason == "" && starts() > 0 {
-		reason = r.budgetCheck()
+		if reason = r.startCheck(); reason != "" {
+			if rest := plan.Select(r.plan, l.withoutStarts(), limit); len(rest) > 0 {
+				selected, reason = rest, "" // the run stops when only starts are left
+			}
+		}
 	}
 	if reason != "" {
 		r.stop(reason)

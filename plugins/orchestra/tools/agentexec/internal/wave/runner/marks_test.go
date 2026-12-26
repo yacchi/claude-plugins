@@ -485,6 +485,22 @@ func TestAnEscalatedPackageCanBeRechecked(t *testing.T) {
 
 // --- the rest ------------------------------------------------------------------------------
 
+// Limits on new packages do not hold back work that is already done.
+func TestMaxPackagesLetsAHandedBackPackageGoOn(t *testing.T) {
+	w := newWaveRepo(t)
+	w.verifyMode = "final"
+	w.plan(pkgDef{id: "A"}, pkgDef{id: "B"}, pkgDef{id: "C"})
+	w.run(newFake(t, map[string][]round{
+		"A": {handsOver(map[string]string{"a.txt": "a\n"})}, "B": {handsOver(nil)}, "C": {handsOver(nil)},
+	}))
+	mark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "ready"})
+	mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "pending"})
+	rep, code := w.run(newFake(t, nil), func(o *Options) { o.MaxPackages = ptr(0) })
+	eq(t, "exit", code, 5)
+	eqJSON(t, "integrated", rep.Integrated, []string{"A"})
+	eqJSON(t, "pending", rep.Pending, []string{"B"})
+}
+
 // A package whose tree cannot be moved never starts, so it uses up nothing.
 func TestAFailedRefreshIsNoStart(t *testing.T) {
 	w := newWaveRepo(t)

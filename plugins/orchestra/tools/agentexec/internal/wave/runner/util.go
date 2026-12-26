@@ -124,7 +124,7 @@ func (r *runner) stopCheck() string {
 		r.mu.Unlock()
 		return reason
 	}
-	waves, started := r.waves, r.started
+	waves := r.waves
 	r.mu.Unlock()
 	switch {
 	case state.StopRequested(r.statePath):
@@ -133,10 +133,20 @@ func (r *runner) stopCheck() string {
 		return "stop-at reached"
 	case r.opts.MaxWaves != nil && waves >= *r.opts.MaxWaves:
 		return "max waves reached"
-	case r.opts.MaxPackages != nil && started >= *r.opts.MaxPackages:
-		return "max packages reached"
 	}
 	return ""
+}
+
+// startCheck is why no further package may be dispatched ("" = carry on).
+// What is handed back with its work costs no dispatch and may still go on.
+func (r *runner) startCheck() string {
+	r.mu.Lock()
+	started := r.started
+	r.mu.Unlock()
+	if r.opts.MaxPackages != nil && started >= *r.opts.MaxPackages {
+		return "max packages reached"
+	}
+	return r.budgetCheck()
 }
 
 // --- git -----------------------------------------------------------------------

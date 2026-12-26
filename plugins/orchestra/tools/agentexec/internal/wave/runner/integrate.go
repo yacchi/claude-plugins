@@ -382,7 +382,11 @@ func (r *runner) waitForReset() bool {
 	}
 	r.emit("resume-wait", "", map[string]any{"until": until, "reason": "executor unavailable"})
 	for r.clock() < until {
-		if reason := r.stopCheck(); reason != "" {
+		reason := r.stopCheck()
+		if reason == "" {
+			reason = r.startCheck()
+		}
+		if reason != "" {
 			r.stop(reason)
 			return false
 		}
