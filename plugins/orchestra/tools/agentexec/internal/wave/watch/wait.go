@@ -30,6 +30,9 @@ type Answer struct {
 	// Land is the land the runner's end report records (merge.land), set
 	// only on a done answer.
 	Land map[string]any `json:"land,omitempty"`
+	// Carry names the packages that left notes nobody has dealt with yet, set
+	// when the run ended or needs the instructor.
+	Carry []state.CarryNote `json:"carry,omitempty"`
 }
 
 // WaitOptions are `wave wait`'s inputs.
@@ -94,6 +97,12 @@ func Wait(o WaitOptions) Answer {
 				if land := landOf(endReport(o.State)); land != nil {
 					a.Land = land
 					a.Line += " · " + landSummary(land)
+				}
+			}
+			switch status {
+			case "needs", "done", "stopped", "crashed":
+				if a.Carry = state.OpenCarryNotes(o.State); len(a.Carry) > 0 {
+					a.Line += " · " + state.CarryLine(a.Carry)
 				}
 			}
 			return a

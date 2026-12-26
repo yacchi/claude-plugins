@@ -142,7 +142,7 @@ The `orchestra` pane shows each tracked wave in detail: run id, integrated/total
 
 The status file is for other tools. `agent-exec` itself (no model, no claude.ai sign-in) keeps one file current, `~/.local/state/claude-orchestra/status.json` ([`docs/status-file.md`](docs/status-file.md)): every wave runner and planner on the machine, from any profile, with a `summary` that names no repository, path or package (whether anything is running, how many runs and plans, how many need you) so it can be published on its own. It is read-only; approvals are decided in your session. It also holds the planner's work before a wave starts (phase, open questions).
 
-The watcher's progress lines and the push notifications report every hop and every need. A toast appears only on notable failures (review FAIL, `needs-permission`, `runaway`, `unavailable`, `ESCALATE`, agent error) and once for each new wave need. The `hud` plugin option turns the band, the pane and the toasts off (default on).
+The watcher's progress lines and the push notifications report every hop and every need. Workers sweep the code they just changed before they finish, and what they suspect or need outside their files is named when a run ends or needs you, until Claude has dealt with it. A toast appears only on notable failures (review FAIL, `needs-permission`, `runaway`, `unavailable`, `ESCALATE`, agent error) and once for each new wave need. The `hud` plugin option turns the band, the pane and the toasts off (default on).
 
 ### Board (claude.ai dashboard)
 

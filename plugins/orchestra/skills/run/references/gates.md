@@ -60,7 +60,9 @@ Note the asymmetry with the *supervisor* tier: its accumulated context is the th
 
 ## 6. Invocation budgets
 
-Cap a worker at about 12 shell invocations, the review at 6, a re-gate at 6, and require batched reads rather than one-at-a-time. The review's cap is stated as a hard line in the reviewer's prompt (`firstGatePrompt()`).
+Cap a worker at about 12 shell invocations for the work plus at most 3 batched ones for its sweep before it finishes, the review at 6, a re-gate at 6, and require batched reads rather than one-at-a-time. The review's cap is stated as a hard line in the reviewer's prompt (`firstGatePrompt()`).
+
+The sweep is the cheapest search there is: the worker already holds the code. Measured once, a worker that swept what it had just changed confirmed 20 defects, 4 of them severe, for about a third of the tokens a fresh reviewer needed. The fresh reviewer found things the author did not, so both stay. Never cap the number of findings; cap the form (place, how it breaks, how to check) and the turns, since each turn re-reads the whole context.
 
 The budget is a diagnostic, not a punishment. A worker re-reading broad swaths of the repository in circles has an under-specified packet — it is not being careless, it is searching for information you didn't give it. The right response is to interrupt it, preserve its tree, and re-scope the packet smaller, not to let it keep going. Likewise a review that exhausts its budget returns FAIL with `inspection budget exceeded`; an interrupted or out-of-budget review is never a PASS.
 

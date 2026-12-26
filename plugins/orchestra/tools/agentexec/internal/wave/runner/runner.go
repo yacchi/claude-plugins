@@ -40,6 +40,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
 // Options are the `wave run` options. A nil pointer is "not given".
@@ -133,6 +134,8 @@ type Report struct {
 	Blocked        []string
 	FlakyTests     []FlakyTest
 	Merge          *isolate.MergeResult // the end-of-run merge; nil when none ran
+	// Carry names the packages that left notes nobody has dealt with yet.
+	Carry []state.CarryNote
 }
 
 // NeedRef is one need in the report.
@@ -156,13 +159,13 @@ func orEmpty[T any](s []T) []T {
 
 func (r Report) MarshalJSON() ([]byte, error) {
 	if r.Status == "error" {
-		return fsutil.MarshalJSON(map[string]any{"status": r.Status, "reason": deref(r.Reason), "kind": r.Kind})
+		return fsutil.MarshalJSON(r.withCarry(map[string]any{"status": r.Status, "reason": deref(r.Reason), "kind": r.Kind}))
 	}
 	var merge any
 	if r.Merge != nil {
 		merge = *r.Merge
 	}
-	return fsutil.MarshalJSON(map[string]any{
+	return fsutil.MarshalJSON(r.withCarry(map[string]any{
 		"status":          r.Status,
 		"reason":          deref(r.Reason),
 		"waves":           r.Waves,
@@ -175,7 +178,15 @@ func (r Report) MarshalJSON() ([]byte, error) {
 		"blocked":         orEmpty(r.Blocked),
 		"flaky_tests":     orEmpty(r.FlakyTests),
 		"merge":           merge,
-	})
+	}))
+}
+
+// withCarry adds the notes to a report's object, only when there are any.
+func (r Report) withCarry(o map[string]any) map[string]any {
+	if len(r.Carry) > 0 {
+		o["carry"] = r.Carry
+	}
+	return o
 }
 
 func deref(s *string) any {
@@ -206,7 +217,11 @@ func ExitCode(r Report) int {
 // FormatText is the `--text` report.
 func FormatText(r Report) string {
 	if r.Status == "error" {
-		return "wave run error: " + derefOr(r.Reason, "unknown")
+		text := "wave run error: " + derefOr(r.Reason, "unknown")
+		if line := state.CarryLine(r.Carry); line != "" {
+			text += "\n  " + line
+		}
+		return text
 	}
 	line := fmt.Sprintf("wave run %s  waves=%d", r.Status, r.Waves)
 	if r.Reason != nil && *r.Reason != "" {
@@ -243,6 +258,9 @@ func FormatText(r Report) string {
 	}
 	if r.Approvals > 0 {
 		lines = append(lines, fmt.Sprintf("  approvals: %d pending — agent-exec approvals --state %s", r.Approvals, r.State))
+	}
+	if line := state.CarryLine(r.Carry); line != "" {
+		lines = append(lines, "  "+line)
 	}
 	return strings.Join(lines, "\n")
 }

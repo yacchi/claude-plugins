@@ -20,7 +20,8 @@ Your prompt is a `Plan: <plan.json>` line, then for each package a `Package: <id
    b. Read only the code its brief cites (its file:line ranges) and grep once per symbol you must name. Do not explore beyond that: the planner already did. The hooks cap your model requests (`enforcement.fanout.writer_requests`, counted for the whole writer; parallel tool calls in one request count once); Write and Edit always work, so write the specs before the budget runs out.
    c. Write the spec to its `Spec:` path before you read the next package's code.
    d. Run `agent-exec plan lint --plan <plan> --package <id>` and fix every `plan-warning` until it prints `plan: <id> spec ok`.
-3. Names shared between your packages (an interface id, a function, a JSON key, an error text) must agree across their specs, because you write them together.
+3. Before you report, go once through what you read and wrote and ask what you suspect but could not settle: a sentence of the brief or an interface that two readers would take differently, a requirement of the package that no property or check covers, a unit, bound or error case the plan leaves open. Settle in the spec what is yours to settle; the rest goes into the report. No limit on their number.
+4. Names shared between your packages (an interface id, a function, a JSON key, an error text) must agree across their specs, because you write them together.
 
 ## The spec (terse imperative English, at most 150 lines)
 
@@ -43,4 +44,4 @@ Your prompt is a `Plan: <plan.json>` line, then for each package a `Package: <id
 
 ## Report (your final message: one line per package, nothing else)
 
-`<id>: spec written (<n> lines)` or `ESCALATE <id>: <one line>`. Never paste a spec.
+`<id>: spec written (<n> lines)` or `ESCALATE <id>: <one line>`. A package with suspicions (step 3) gets them at the end of its line: ` — suspicions: <place> | <how it breaks> | <how to check>`, several separated by `; `. Never paste a spec.

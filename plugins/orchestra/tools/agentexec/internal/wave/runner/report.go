@@ -15,7 +15,9 @@ import (
 func (r *runner) report() Report {
 	st, ok := r.load()
 	if !ok || r.failed() != nil {
-		return errorReport("environment", r.failed())
+		rep := errorReport("environment", r.failed())
+		rep.Carry = state.OpenCarryNotes(r.statePath)
+		return rep
 	}
 	view := plan.Status{}
 	for id, ps := range st.Packages {
@@ -58,6 +60,7 @@ func (r *runner) report() Report {
 		rep.Status = "stopped"
 	}
 	rep.Approvals, rep.State = approvalsN, r.statePath
+	rep.Carry = state.OpenCarryNotes(r.statePath)
 	rep.Integrated = withStatus("integrated")
 	recorded := map[string]bool{}
 	for _, n := range st.Needs {

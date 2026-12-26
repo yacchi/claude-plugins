@@ -2,7 +2,7 @@
 // runs it with stubbed Workflow globals and checks the args refusal, the meta
 // literal, the size gate (removed keys and the non-waivable fields), the
 // machine gate (quoting, red and green paths, retries, the give-up rules), the
-// review after a green gate, the correction packet, the delegate branch for
+// review after a green gate, the suspicions, the correction packet, the delegate branch for
 // Claude and agent-dispatch winners, and the run-end relay. No dependencies.
 //
 //   node plugins/orchestra/skills/run/references/template-harness/harness.mjs
@@ -28,11 +28,13 @@ const gateError = reason => ({ status: 'error', findings: [], seconds: 0.1, reas
 const running = () => ({ status: 'running', findings: [], seconds: 150, reason: '' })
 
 // One stubbed run. `gates` are gate replies in order (past the end: green);
-// `reviews` are review verdicts in order (past the end: a pass). `calls`
-// records every agent() call with its label, prompt and options.
-async function run(tasks, { gates = [], reviews = [], dispatchWait, ...rest } = {}) {
+// `reviews` are review verdicts in order (past the end: a pass); `answers` are
+// the workers' replies in order (past the end: `done`). `calls` records every
+// agent() call with its label, prompt and options.
+async function run(tasks, { gates = [], reviews = [], answers = [], dispatchWait, ...rest } = {}) {
   let gateHop = 0
   let reviewHop = 0
+  let answerHop = 0
   const calls = []
   const logs = []
   const agent = async (prompt, opts) => {
@@ -47,7 +49,7 @@ async function run(tasks, { gates = [], reviews = [], dispatchWait, ...rest } = 
         out = JSON.stringify({ status: 'ok' })
       } else {
         out = prompt.includes('dispatch wait')
-          ? JSON.stringify(dispatchWait || { status: 'ok', answer: 'done', isolation: { isolate: true, path: '/wt/' + label } })
+          ? JSON.stringify(dispatchWait || { status: 'ok', answer: answerHop < answers.length ? answers[answerHop++] : 'done', isolation: { isolate: true, path: '/wt/' + label } })
           : JSON.stringify({ status: 'detached' })
       }
     } else if (opts.agentType === 'orchestra:orchestra-review') {
@@ -331,6 +333,51 @@ await check('(s) preimplementedPath skips the dispatch but not the gate', async 
   assert(!calls.some(c => c.label === 't1-work-1-dispatch-start'), 'round 1 dispatched')
   assert(steps(calls)[0] === 't1-gate-1', 'first step ' + steps(calls)[0])
   assert(calls.some(c => c.label === 't1-work-2-dispatch-start' || c.label === 't1-work-2'), 'no correction after the red gate')
+})
+
+await check('(t) the worker\'s suspicions reach the review as claims and the result, on a PASS too', async () => {
+  const mine = 'src/b.js:3 | reads a closed file | close it first | open'
+  const found = 'src/c.js | no lock | run two | confirmed'
+  const answers = [
+    'IMPLEMENTED\n\n- a choice | with a bar\n\n**Suspicions:**\n- ' + mine + '\nnot_verified: e2e',
+    'IMPLEMENTED\nSuspicions:\n- ' + mine + '\n- src/d.js | second round | look | open',
+  ]
+  const fail = { pass: false, summary: 'no', suspicions: [found], feedback: [{ id: 'x', family: 'intent', case: 'c', expected: 'e', actual: 'a', cites: 'Ref' }] }
+  const t = { ...base('t1'), correctionTokenFull: 'tok-full-t1' }
+  const { result, calls } = await run([t], { answers, reviews: [fail] })
+  const first = calls.find(c => c.label === 't1-verify-1').prompt
+  assert(first.includes('claims to check, not facts') && first.includes('\n- ' + mine + '\n'), 'review prompt: ' + first)
+  assert(!first.includes('a choice') && !first.includes('e2e'), 'more than the suspicions reached the review')
+  assert(first.endsWith('The gate is green; do not re-run tests.'), 'the budget is not the last line')
+  const second = calls.find(c => c.label === 't1-verify-2').prompt
+  assert(second.includes('second round') && !second.includes(mine), 'the re-review gets only what is new')
+  assert(result[0].pass === true, 'result ' + JSON.stringify(result[0]))
+  assert(JSON.stringify(result[0].suspicions) === JSON.stringify([
+    { from: 'worker', text: mine }, { from: 'review', text: found },
+    { from: 'worker', text: 'src/d.js | second round | look | open' },
+  ]), 'suspicions ' + JSON.stringify(result[0].suspicions))
+})
+
+await check('(u) a task that ends without a review still returns its suspicions; none means an empty list', async () => {
+  const s = 'a | b | c | open'
+  const answers = ['ESCALATE\nreason: x\nblocked_on: y\n\nSuspicions:\n- ' + s]
+  const { result } = await run([{ ...base('t1'), cls: 'deep' }], { answers })
+  assert(result[0].needsInstructor === true, 'result ' + JSON.stringify(result[0]))
+  assert(JSON.stringify(result[0].suspicions) === JSON.stringify([{ from: 'worker', text: s }]), JSON.stringify(result[0].suspicions))
+  const quiet = await run([base('t1')], { answers: ['IMPLEMENTED\nSuspicions: none'] })
+  assert(JSON.stringify(quiet.result[0].suspicions) === '[]', JSON.stringify(quiet.result[0].suspicions))
+  const prompt = quiet.calls.find(c => c.label === 't1-verify-1').prompt
+  assert(!prompt.includes('WORKER SUSPICIONS') && prompt.includes('Return in `suspicions`'), 'prompt without claims: ' + prompt)
+})
+
+await check('(v) a reply that was cut names the file with the whole one', async () => {
+  const dispatchWait = {
+    status: 'ok', answer: 'IMPLEMENTED\n- long', answer_truncated: true, answer_path: '/s/t1.answer.txt',
+    isolation: { isolate: true, path: '/wt/t1' },
+  }
+  const { result, calls } = await run([base('t1')], { dispatchWait })
+  assert(result[0].suspicions.length === 1 && result[0].suspicions[0].text.startsWith('/s/t1.answer.txt | '), JSON.stringify(result[0].suspicions))
+  assert(calls.find(c => c.label === 't1-verify-1').prompt.includes('/s/t1.answer.txt'), 'the review is not told of the file')
 })
 
 console.log(passed + ' passed, ' + failed + ' failed')

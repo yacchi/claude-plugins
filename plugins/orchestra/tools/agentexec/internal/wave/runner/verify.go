@@ -117,7 +117,7 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 	executor := strPtr(str(result["executor"]))
 	switch status {
 	case "ok":
-		answer := str(result["answer"])
+		answer := r.fileSuspicions(pid, str(result["answer"]))
 		r.mu.Lock()
 		r.answers[pid] = answer
 		r.mu.Unlock()
@@ -245,12 +245,17 @@ func (r *runner) closeEscalated(pid string) {
 func (r *runner) escalateNeed(pid, answer string) {
 	r.closeEscalated(pid)
 	detail := answer
-	if carry, err := os.ReadFile(filepath.Join(r.stateDir, "carry", pid+".carry.md")); err == nil && len(carry) > 0 {
-		detail += "\n--- carry ---\n" + string(carry)
+	if data, err := os.ReadFile(state.CarryPath(r.statePath, pid)); err == nil {
+		if carry := state.OpenCarry(string(data)); carry != "" {
+			detail += "\n--- carry ---\n" + carry
+		}
 	}
 	owned := r.owned(pid) // what the worker was told, not what a mark added since
 	var found []string
 	for _, line := range splitLines(detail) {
+		if isSuspicion(line) {
+			continue
+		}
 		for _, tok := range strings.Fields(strings.ReplaceAll(line, ",", " ")) {
 			p := strings.TrimRight(strings.Trim(tok, "`'\"()[]{}<>:;,!?"), ".")
 			if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "-") || !pathLike(p) {

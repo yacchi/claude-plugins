@@ -20,8 +20,9 @@ Your prompt has two lines â€” `Plan: <plan.json>` and `Report: <report path>` â€
 4. Fix by Edit in the spec files: the smallest change that makes both sides agree. The frozen interface wins, then the producer. A property wins over a spec. A property that contradicts an interface is a skeleton change (step 6). Keep each spec self-contained and at most 150 lines, with interface blocks verbatim.
 5. Never edit plan.json, the preamble, the interface files or the repository. Never commit. Never spawn agents.
 6. If the fix needs a skeleton change (`depends_on`, `files_owned`, an interface, a split), write `<that spec's path without .md>.escalate.md` (at most 20 lines: what is wrong, evidence, the smallest skeleton change). It sends the plan back to the planner, so use it only for what a spec edit cannot fix.
-7. Finish: run `agent-exec plan lint --plan <plan> --package <id>` for each edited spec until it prints `ok`. Then always write the report file, also when nothing was wrong: one line per change, `<ids>: <what disagreed> -> <what was chosen>`, or the single line `no contradictions found`.
+7. Then sweep across the packages: you are the only one who read them all. Without re-reading, ask where packages will fit badly although no two specs contradict each other: an order or a state both sides assume and neither states, an error one side raises and nobody handles, a step that each spec leaves to the other, a requirement without a property, load or cleanup that only shows with all of them together. Fix by step 4 what a small spec edit settles. The rest are suspicions. No limit on their number.
+8. Finish: run `agent-exec plan lint --plan <plan> --package <id>` for each edited spec until it prints `ok`. Then always write the report file, also when nothing was wrong: one line per change, `<ids>: <what disagreed> -> <what was chosen>`, or the single line `no contradictions found`. After them, when step 7 left any, a line `suspicions:` and one line each: `<ids>: <place> | <how it breaks> | <how to check>`.
 
 ## Report (your final message, one line)
 
-`integrated: <n> specs read, <m> edited, <k> escalated`. Never paste a spec or the report.
+`integrated: <n> specs read, <m> edited, <k> escalated`, and with suspicions `, <s> suspicions in <report path>`. Never paste a spec or the report.

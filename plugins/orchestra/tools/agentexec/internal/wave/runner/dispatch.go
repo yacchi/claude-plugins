@@ -150,8 +150,18 @@ func (r *runner) writeContext(pid, refreshNote, news string) (string, error) {
 		"",
 		"Carry-over: anything you need changed outside files_owned goes, one "+
 			"self-contained instruction per line with file paths, into "+
-			filepath.Join(r.stateDir, "carry", pid+".carry.md")+" -- never "+
+			state.CarryPath(r.statePath, pid)+" -- never "+
 			"into the code. Finish your own scope anyway.",
+		"",
+		"Sweep before you finish, while you still hold the code: go once, in at most 3 "+
+			"batched calls, through every unit you changed or had to understand and ask what "+
+			"you assumed without checking; boundaries, order, concurrency, crash and restart, "+
+			"cleanup; where else the same mistake is; what was wrong before, also outside your "+
+			"files. Fix what is confirmed and lies inside your spec and files_owned. Append "+
+			"everything else to the carry-over file, however many there are, one line each: "+
+			"`<place> | <how it breaks> | <how to check> | open` (or `confirmed, not mine`). "+
+			"If you cannot write that file, end your reply with a line `Suspicions:` and these "+
+			"lines. With none, write nothing.",
 		"",
 		"Read the current code before trusting the spec's paths: other packages "+
 			"have moved code since it was written.",
