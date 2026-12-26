@@ -10,24 +10,29 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
-var replyField = regexp.MustCompile(`^[A-Za-z_ ]+:(\s|$)`)
+var (
+	replyField = regexp.MustCompile(`^[A-Za-z_ ]+:(\s|$)`)
+	// carryField is stricter: `Makefile: add a target` is an instruction.
+	carryField = regexp.MustCompile(`^[a-z]+(_[a-z]+)+:(\s|$)`)
+)
 
-// splitSuspicions takes the `Suspicions:` section out of a worker's reply: the
-// reply without it, and its lines. The section ends at the next field of the
-// reply (`not_verified: ...`).
-func splitSuspicions(answer string) (string, []string) {
+// splitNotes takes the `Suspicions:` and `Carry-over:` sections out of a
+// worker's reply: the reply without them, and their lines. A section ends at
+// the next one and at the next field of the reply (`not_verified: ...`).
+func splitNotes(answer string) (string, []string) {
 	var rest, found []string
-	inside := false
+	var field *regexp.Regexp // ends the section the line is in; nil outside
 	for _, line := range splitLines(answer) {
 		text := strings.TrimSpace(line)
-		head := dispatch.SuspicionsHead.FindStringSubmatch(line)
-		switch {
-		case head != nil:
-			inside, text = true, head[1]
-		case inside && !strings.Contains(text, "|") && replyField.MatchString(text):
-			inside = false
+		if head := dispatch.NotesHead.FindStringSubmatch(line); head != nil {
+			text, field = head[2], replyField
+			if strings.EqualFold(head[1], "carry-over") {
+				field = carryField
+			}
+		} else if field != nil && !strings.Contains(text, "|") && field.MatchString(text) {
+			field = nil
 		}
-		if !inside {
+		if field == nil {
 			rest = append(rest, line)
 			continue
 		}
@@ -40,13 +45,13 @@ func splitSuspicions(answer string) (string, []string) {
 	return strings.Join(rest, "\n"), found
 }
 
-// fileSuspicions moves the suspicions of a worker's reply into the package's
+// fileNotes moves the notes of a worker's reply into the package's
 // carry file, where the end report finds them: nobody reads the reply of a
 // package that is through, and a sandboxed worker cannot write the file. It
 // returns the reply without them, or the whole reply when they could not be
 // stored. A line the file already has is not added again.
-func (r *runner) fileSuspicions(pid, answer string) string {
-	rest, found := splitSuspicions(answer)
+func (r *runner) fileNotes(pid, answer string) string {
+	rest, found := splitNotes(answer)
 	if len(found) == 0 {
 		return answer
 	}
