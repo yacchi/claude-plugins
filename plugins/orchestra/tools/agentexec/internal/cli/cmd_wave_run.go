@@ -27,11 +27,13 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
 
-const waveMarkUsage = "usage: agent-exec wave mark --state STATE --pkg ID --status ready|pending|failed\n" +
+const waveMarkUsage = "usage: agent-exec wave mark --state STATE --pkg ID --status ready|pending|failed [--detail TEXT]\n" +
+	"                  or --state STATE --pkg ID --widen GLOB[,GLOB...] [--detail TEXT]\n" +
+	"                  or --state STATE --recheck ID[,ID...] [--detail TEXT]\n" +
 	"                  or --state STATE --await ID\n" +
-	"                  [--widen GLOB[,GLOB...]] | --recheck ID[,ID...]\n" +
-	"                  (ready enters self-verifying; pending|failed are terminal handoffs)\n" +
-	"                  [--detail TEXT] | --clear-environment\n"
+	"                  or --state STATE --clear-environment\n" +
+	"                  (ready enters self-verifying; pending|failed are terminal handoffs;\n" +
+	"                  a GLOB is relative to the repository root, without braces)\n"
 
 // newWaveCmd is the wave group.
 func newWaveCmd() *cobra.Command {
@@ -384,7 +386,7 @@ func newWaveMarkCmd() *cobra.Command {
 	fl.StringVar(&o.Pkg, "pkg", "", "package id")
 	fl.StringVar(&o.Status, "status", "", "ready|pending|failed")
 	fl.StringVar(&o.Detail, "detail", "", "note")
-	fl.StringVar(&widen, "widen", "", "comma-separated globs to widen the package's files_owned by")
+	fl.StringVar(&widen, "widen", "", "comma-separated globs, relative to the repository root, to widen the package's files_owned by")
 	fl.StringVar(&recheck, "recheck", "", "comma-separated packages to send back to self-verify")
 	fl.StringVar(&o.Await, "await", "", "package whose interactive session to wait for")
 	fl.BoolVar(&o.ClearEnvironment, "clear-environment", false, "clear the wave-level environment need")
@@ -396,13 +398,8 @@ func newWaveMarkCmd() *cobra.Command {
 			if !changed(name) {
 				return nil
 			}
-			list := []string{}
-			for _, item := range strings.Split(v, ",") {
-				if item != "" {
-					list = append(list, item)
-				}
-			}
-			return list
+			// One comma may end the list; any other empty entry is refused.
+			return strings.Split(strings.TrimSuffix(v, ","), ",")
 		}
 		o.Widen, o.Recheck = split("widen", widen), split("recheck", recheck)
 		usage := func() error {
@@ -423,8 +420,15 @@ func newWaveMarkCmd() *cobra.Command {
 			if o.Await == "" {
 				return exitf(2, "wave mark: --await needs a package id")
 			}
-		case (o.Pkg == "" && len(o.Recheck) == 0) || (o.Status == "" && o.Widen == nil && o.Recheck == nil):
+		case o.Recheck != nil:
+			// Only one of them would be stored.
+			if o.Pkg != "" || o.Status != "" || o.Widen != nil {
+				return usage()
+			}
+		case o.Pkg == "" || (o.Status == "" && o.Widen == nil):
 			return usage()
+		case o.Widen != nil && o.Status != "" && o.Status != "pending":
+			return exitf(2, "wave mark: --widen hands the package back as pending; leave --status out")
 		}
 		if changed("status") && o.Status != "ready" && o.Status != "pending" && o.Status != "failed" {
 			return exitf(2, "wave mark: --status must be ready|pending|failed")

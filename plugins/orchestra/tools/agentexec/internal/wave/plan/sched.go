@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"path"
 	"sort"
 	"strings"
 )
@@ -16,7 +17,8 @@ func (s Status) of(id string) string {
 	return "pending"
 }
 
-// Stem is the literal path prefix before the first glob wildcard segment.
+// Stem is the literal path prefix before the first glob wildcard segment,
+// without the "//", "." and ".." parts that would hide an overlap.
 func Stem(pattern string) string {
 	pattern = strings.TrimPrefix(pattern, "./")
 	pattern = strings.TrimSuffix(pattern, "/")
@@ -27,7 +29,10 @@ func Stem(pattern string) string {
 		}
 		kept = append(kept, part)
 	}
-	return strings.Join(kept, "/")
+	if stem := path.Clean(strings.Join(kept, "/")); stem != "." {
+		return stem
+	}
+	return ""
 }
 
 func stemOverlap(a, b string) bool {

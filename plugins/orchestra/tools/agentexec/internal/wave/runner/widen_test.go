@@ -127,11 +127,19 @@ func TestWidenedPackageWaitsForTheOwnerInFlight(t *testing.T) {
 	eq(t, "B", w.status("B"), "integrated")
 }
 
-// A mark on a package that already runs: it goes on and is integrated, though
-// the path it gained belongs to another package in flight.
+// A mark on a package that already runs: it goes on and is integrated. A path
+// of another package in flight is refused, whatever was marked before.
 func TestWideningARunningPackageDoesNotHoldItBack(t *testing.T) {
 	w, x, runs, wait := widenRun(t)
-	x.widen("B", "A")
+	mark := func(glob string) (map[string]any, int) {
+		return Mark(MarkOptions{State: w.statePath, Pkg: "B", Widen: []string{glob}})
+	}
+	if res, code := mark("free/**"); code != 0 {
+		t.Fatalf("widen by a free path: %v", res["error"])
+	}
+	if _, code := mark("A/widened.txt"); code == 0 {
+		t.Error("B, which runs, was widened to a path of A, which runs")
+	}
 	x.end("C", endOK)
 	waitUntil(t, runs("A", "B")) // the scheduler looked, with the mark in place
 	x.end("B", endEmpty)
