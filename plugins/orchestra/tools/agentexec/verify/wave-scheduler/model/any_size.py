@@ -30,6 +30,7 @@ def steps(N,dep,ov,st,sees,stop,at,wrong=""):
         if st[x]==RUN:
             yield "finish",[FIN if p==x else st[p] for p in R],sees,stop,at
             yield "fail",[FAIL if p==x else st[p] for p in R],sees,stop,at
+        if st[x] in (FAIL,RUN): yield "handBack",[PEND if p==x else st[p] for p in R],sees,stop,at
         if st[x]==FIN: yield "integrate",[INT if p==x else st[p] for p in R],sees,stop,at
     if not stop: yield "stop",st,sees,True,[st[p]!=PEND for p in R]
     # a new run: chosen goes back; a running package's tree has changes (finished) or not (pending)

@@ -74,7 +74,12 @@
     (ite (or (= (st p) chosen) (and (= (st p) running) (not (kept p)))) pending (ite (= (st p) running) finished (st p)))))
   (forall ((p Pkg)) (= (atStop1 p) (atStop p)))
   sameSees))
-(define-fun step () Bool (or choose start finish fail integrate stopRequest newRun))
+; A package that failed is handed back, or one that was widened while it ran goes back when it ends: from here on it starts like any other.
+(define-fun handBack () Bool (and
+  (or (= (st x) failed) (= (st x) running))
+  (forall ((p Pkg)) (= (st1 p) (ite (= p x) pending (st p))))
+  sameSees sameStop))
+(define-fun step () Bool (or choose start finish fail integrate stopRequest newRun handBack))
 (define-fun design () Bool (and asksDeps asksOverlap asksStop))
 
 ; Before the first step nothing has started: the invariant holds.
@@ -152,3 +157,4 @@
 (push 1) (echo "reach integrate") (assert (and inv design integrate)) (check-sat) (pop 1)
 (push 1) (echo "reach stopRequest") (assert (and inv design stopRequest)) (check-sat) (pop 1)
 (push 1) (echo "reach newRun") (assert (and inv design newRun)) (check-sat) (pop 1)
+(push 1) (echo "reach handBack") (assert (and inv design handBack)) (check-sat) (pop 1)

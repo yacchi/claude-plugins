@@ -1,7 +1,7 @@
 # Wave scheduler verification
 
 This directory holds the pilot of the spec verification stage. The pilot checks the wave scheduler.
-The scheduler is `internal/wave/plan/sched.go` and `internal/wave/runner/loop.go`.
+The scheduler is `internal/wave/plan/sched.go`, and `loop.go` and `handback.go` in `internal/wave/runner`.
 
 ## 1. What is checked
 
@@ -10,21 +10,24 @@ The properties are below. Each one is established by one or more checks.
 | Property | Checks |
 |---|---|
 | P1 dependency: a package starts only from a tree that holds the work of every package it depends on | model, any-size, replay, judge |
-| P2 overlap: two packages that own a common path never run together, and the later one starts from the earlier one's work. A path that `wave mark --widen` adds during a run counts from the next choice on | model, any-size, replay, judge |
+| P2 overlap: two packages that own a common path never run together, and the later one starts from the earlier one's work. This also holds for a package that is handed back with its work done | model, any-size, replay, judge (see below) |
 | P3 ownership: whenever a path belongs to two packages, `plan.Overlaps` says they overlap | overlap |
 | P4 stop: after a stop request nothing starts that was not already chosen | model, any-size, replay, judge |
 | P5 width: never more than max_in_flight packages run | model, replay, judge |
-| P6 progress: every run ends, and one that was not stopped leaves behind only packages whose dependency failed | model, replay |
+| P6 progress: every run ends, and one that was not stopped leaves behind only packages whose dependency failed. While the scheduler sleeps, no package could start | model, replay |
 | P7 order: among packages that may start, the longest chain of dependents goes first, then plan order | model, replay |
+
+Not every check of P2 sees all of it. A path that `wave mark --widen` adds counts from the next choice on, and only
+the model and the replay check that. The judge follows a run up to the first hand-back.
 
 Each check is one kind of means. The table below says what each one does and what it cannot see.
 
 | check | means and tool | why this means | cannot see |
 |---|---|---|---|
-| model | model-check; Quint with TLC (`model/sched.qnt`, twin `model/model.py`) | it states facts about every order of starts, finishes, stops, widenings and new runs. Only a model checker can say "in the end" (P6). | plans of more than three packages; a second widening in one plan; a widening of a package that already runs or is integrated; the code |
-| any-size | solver; Z3 (`model/any-size.smt2`, twin `model/any_size.py`) | no single step breaks P1, P2 or P4 because of the number of packages. The solver lifts the bound of three. P5 is a count, and this check adds nothing to it. | the order of events; progress; a widening, because the ownership is fixed; the code |
-| replay | replay; `TestSchedulerReplay` over `model/runs.jsonl` | the code does what the checked model does. It alone sees a start that should have happened and did not (P6), and the order (P7). | races, because it waits after every step until the scheduler rests; runs that nobody made |
-| judge | judge; a Lean-proved referee (`lean/`) asked about real runs, `TestSchedulerJudge` | runs of up to five packages with real timing, where many orders are right. The proof earns its place for P2 (every path) and P4 (a rule about an earlier moment). P1 and P5 come along. | a start that should have happened and did not; the order; a package that is widened after its first start, because it judges one fixed plan; cases that nobody drew |
+| model | model-check; Quint with TLC (`model/sched.qnt`, twin `model/model.py`) | it states facts about every order of starts, finishes, stops, hand-backs, widenings and new runs. Only a model checker can say "in the end" (P6). | plans of more than three packages; a second widening in one plan; more than two hand-backs; a hand-back of a package that runs, unless it widens it; a revert of integrated work; the code |
+| any-size | solver; Z3 (`model/any-size.smt2`, twin `model/any_size.py`) | no single step breaks P1, P2 or P4 because of the number of packages. The solver lifts the bound of three. P5 is a count, and this check adds nothing to it. | the order of events; progress; a widening, because the ownership is fixed (a hand-back is a step); the code |
+| replay | replay; `TestSchedulerReplay` over `model/runs.jsonl` | the code does what the checked model does. It alone sees a start that should have happened and did not (P6), and the order (P7). | races, because it waits after every step until the scheduler rests; a session that is awaited (`--await`), which the tests of the runner cover; runs that nobody made |
+| judge | judge; a Lean-proved referee (`lean/`) asked about real runs, `TestSchedulerJudge` | runs of up to five packages with real timing, where many orders are right. The proof earns its place for P2 (every path) and P4 (a rule about an earlier moment). P1 and P5 come along. | a start that should have happened and did not; the order; anything after a hand-back or after a widening of a package that had started, because it judges one fixed plan and one start per package; cases that nobody drew |
 | overlap | pbt; rapid, `TestOverlapCoversEveryCommonPath` | a pure function and a slow, plain second answer are enough. No formal tool is needed. | everything except the overlap rule |
 
 A pass shows nothing about a situation that the check never looked at. We call such a situation a reach class.
@@ -34,9 +37,23 @@ hardly ever nested paths, and no run had a stop that held anything back. Each ga
 A widening was a third gap. The scheduler chose by the ownership from before the mark, so a widened package
 could start beside the owner of its new path. The model fixed the ownership at the start, so no check could see it.
 It is now a step of the model, the broken variant `widenLate` and the reach class `widened`.
-One case is out of the scheduler's hands: when a package that already runs is widened to a path of another running
-package, both go on. The scheduler only keeps further packages off the path, and the running package is not told
-about it before its next dispatch.
+
+Hand-backs were a fourth gap. `wave mark --status ready`, `--recheck` and `--await` put a package in flight at once,
+in its old tree, whoever owned its paths at that moment. The rules are now these:
+
+- A package that is handed back waits like one that starts: for its dependencies, for the owners of its paths, for a
+  free place and for no stop. Its tree is then moved onto the integrated work, and it is verified there. The tree of an
+  awaited session is moved when the session has answered. The package keeps its files from the choice on, so nothing
+  that shares a path with it can be integrated in between, and for the model it is the same start.
+- A package that is widened while it runs starts again when its job ends, because its worker does not know the path.
+  `wave mark` refuses this when another package in flight owns the path. The model has the same guard.
+- A mark or a stop wakes the scheduler. Without a mark, a stop or the end of a job it does not look again, neither in
+  the code nor in the model. The code notices a mark within a second. The model has no clock, so there the wake-up
+  only comes at some later moment.
+- A package can be widened when no run is live. The next run goes by the new ownership.
+
+The broken variants are `handBackAtOnce`, `handBackStale`, `forgetRunning` and `sleepOnMark`. The reach classes are
+`handedBackWaits`, `widenedRunning` and `widenedBetween`.
 
 ## 2. Running it
 
