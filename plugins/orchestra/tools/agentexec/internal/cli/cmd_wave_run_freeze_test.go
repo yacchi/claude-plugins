@@ -8,6 +8,7 @@ import (
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/runner"
 )
 
 const waveRunFreezeNotFrozen = "the plan's spec checks are not frozen: run agent-exec plan next until it answers done"
@@ -112,7 +113,7 @@ func TestWaveRunFreezeRefusesChangedSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plan.WriteFreeze(planPath, repo, p); err != nil {
+	if _, err := plan.WriteFreeze(planPath, repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	landWrite(t, filepath.Join(repo, "spec", "a.txt"), "y\n")
@@ -131,11 +132,11 @@ func TestWaveRunFreezeAllowsFrozenSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plan.WriteFreeze(planPath, repo, p); err != nil {
+	if _, err := plan.WriteFreeze(planPath, repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if err := waveRunFreezeCheck(&buf, planPath, repo, false); err != nil {
+	if err := waveRunFreezeCheck(&buf, runner.Options{Plan: planPath, Repo: repo, Into: "x"}, false); err != nil {
 		t.Fatalf("frozen spec refused: %v", err)
 	}
 	if buf.Len() != 0 {
@@ -147,7 +148,7 @@ func TestWaveRunFreezeIgnoresPlanWithoutSpecChecks(t *testing.T) {
 	repo, _ := waveRunFreezeRepo(t)
 	planPath := waveRunFreezePlan(t, `{"packages":[{"id":"a","spec":"a.md","cls":"light","depends_on":[],"files_owned":["a.txt"],"verification":"true"}]}`)
 	var buf bytes.Buffer
-	if err := waveRunFreezeCheck(&buf, planPath, repo, false); err != nil {
+	if err := waveRunFreezeCheck(&buf, runner.Options{Plan: planPath, Repo: repo, Into: "x"}, false); err != nil {
 		t.Fatalf("plan without spec checks refused: %v", err)
 	}
 	if buf.Len() != 0 {
@@ -160,10 +161,39 @@ func TestWaveRunFreezeIgnoresChecksWithoutFiles(t *testing.T) {
 	planPath := waveRunFreezePlan(t, `{"packages":[{"id":"a","spec":"a.md","cls":"light","depends_on":[],"files_owned":["a.txt"],"verification":"true"}],
  "spec_checks":[{"id":"c","run":"true"}]}`)
 	var buf bytes.Buffer
-	if err := waveRunFreezeCheck(&buf, planPath, repo, false); err != nil {
+	if err := waveRunFreezeCheck(&buf, runner.Options{Plan: planPath, Repo: repo, Into: "x"}, false); err != nil {
 		t.Fatalf("check without files refused: %v", err)
 	}
 	if buf.Len() != 0 {
 		t.Errorf("output %q, want none", buf.String())
+	}
+}
+
+// The checks ran on the checkout with its uncommitted edit, so a start from HEAD
+// is refused before anything is created.
+func TestWaveRunFreezeRefusesAStartThatWasNotVerified(t *testing.T) {
+	repo, root := waveRunFreezeRepo(t)
+	planPath := waveRunFreezePlan(t, `{"requirements":[{"id":"R1","text":"r"}],
+ "properties":[{"id":"P1","requirement":"R1","text":"p","by":[{"means":"pbt","check":"c"}]}],
+ "packages":[{"id":"a","spec":"a.md","cls":"light","depends_on":[],"files_owned":["a.txt"],"verification":"true","properties":["P1"]}],
+ "spec_checks":[{"id":"c","run":"true","files":["spec/"]}]}`)
+	landWrite(t, filepath.Join(repo, "README.md"), "edited\n")
+	p, err := plan.Load(planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.WriteFreeze(planPath, repo, plan.Start{}, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	args, state := waveRunFreezeArgs(t, planPath, "--repo", repo, "--uncommitted", "ignore")
+	out, code := runWaveRunReq(t, args...)
+	waveRunFreezeAssertRefusal(t, out, code, "--uncommitted ignore starts the wave from HEAD, but the spec checks ran on the checkout with your uncommitted changes: "+
+		"run agent-exec isolate request start --repo "+repo+" --uncommitted ignore, then agent-exec plan next until it answers done, then this command again")
+	waveRunReqAssertNoTree(t, repo, root)
+	waveRunFreezeAssertNoStateDir(t, state)
+
+	var buf bytes.Buffer
+	if err := waveRunFreezeCheck(&buf, runner.Options{Plan: planPath, Repo: repo, Into: "x", Uncommitted: "include"}, false); err != nil || buf.Len() != 0 {
+		t.Errorf("the verified start: %v %s", err, buf.String())
 	}
 }

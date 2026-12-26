@@ -9,12 +9,22 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 )
 
-const vcodeRerun = "passed, but the repository or another check's frozen files changed since"
+const vcodeRerun = "passed, but the code, its tool or another check's frozen files changed since"
+
+// vcodeStage is vstageNew on a repository that tracks src.txt.
+func vcodeStage(t *testing.T) *vstageEnv {
+	t.Helper()
+	e := vstageNew(t)
+	vrunWrite(t, filepath.Join(e.repo, "src.txt"), "")
+	vrunGit(t, e.repo, "add", "src.txt")
+	vrunGit(t, e.repo, "commit", "-q", "-m", "src")
+	return e
+}
 
 // vcodeFrozen is a plan that went through the whole stage.
 func vcodeFrozen(t *testing.T) *vstageEnv {
 	t.Helper()
-	e := vstageNew(t)
+	e := vcodeStage(t)
 	e.passAll()
 	e.want("review")
 	e.verdict(`{"pass":true,"feedback":[],"missing_properties":[]}`)
@@ -27,7 +37,7 @@ func vcodeFrozen(t *testing.T) *vstageEnv {
 
 func (e *vstageEnv) problem() string {
 	e.t.Helper()
-	return plan.FreezeProblem(e.planPath, e.repo, e.plan())
+	return freezeProblem(e.planPath, e.repo, plan.Start{Dir: e.repo}, e.plan())
 }
 
 // Code changes between the freeze and the wave: the wave is refused, plan next
@@ -72,7 +82,7 @@ func TestVcodeStageAttemptsCountPerCode(t *testing.T) {
 
 	// A failing check starts again when the code is repaired, not when it edits
 	// its frozen file.
-	e = vstageNew(t)
+	e = vcodeStage(t)
 	e.passAll()
 	e.fail("judge")
 	e.want("verify")
@@ -125,7 +135,7 @@ func TestVcodeFreezeOfUnverifiedCodeIsTakenBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &verifyStage{planPath: e.planPath, abs: e.planPath, root: e.repo, p: p, st: &e.st, now: e.now}
+	s := &verifyStage{planPath: e.planPath, abs: e.planPath, root: e.repo, at: plan.Start{Dir: e.repo}, p: p, st: &e.st, now: e.now}
 	if _, ok, again, err := s.freeze(hash); ok || !again || err != nil || e.frozen() {
 		t.Errorf("ok=%v again=%v err=%v frozen=%v", ok, again, err, e.frozen())
 	}

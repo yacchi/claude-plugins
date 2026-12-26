@@ -40,7 +40,7 @@ func writeSpecFreeze(t *testing.T, w *waveRepo) {
 		t.Fatal(err)
 	}
 	p.SpecChecks = []plan.SpecCheck{{ID: "s", Run: "true", Files: []string{"spec/"}}}
-	if _, err := plan.WriteFreeze(w.planPath, w.repo, p); err != nil {
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -51,7 +51,7 @@ func TestFreezeApplyCommitsTheOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &plan.Plan{SpecChecks: []plan.SpecCheck{{ID: "s", Run: "true", Files: []string{"spec/"}}}}
-	if _, err := plan.WriteFreeze(w.planPath, w.repo, p); err != nil {
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, dir := freezeRunner(t, w, p)
@@ -70,7 +70,7 @@ func TestFreezeCopiesAnUncommittedCheckoutFile(t *testing.T) {
 	w := newWaveRepo(t)
 	writeFile(t, filepath.Join(w.repo, "spec", "local.txt"), "local\n")
 	p := &plan.Plan{SpecChecks: []plan.SpecCheck{{ID: "s", Run: "true", Files: []string{"spec/"}}}}
-	if _, err := plan.WriteFreeze(w.planPath, w.repo, p); err != nil {
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, dir := freezeRunner(t, w, p)
@@ -101,7 +101,7 @@ func TestFreezeResumeCommitsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &plan.Plan{SpecChecks: []plan.SpecCheck{{ID: "s", Run: "true", Files: []string{"spec/"}}}}
-	if _, err := plan.WriteFreeze(w.planPath, w.repo, p); err != nil {
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, dir := freezeRunner(t, w, p)
@@ -119,7 +119,7 @@ func TestFreezeCommitIsNotAPackageCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &plan.Plan{SpecChecks: []plan.SpecCheck{{ID: "s", Run: "true", Files: []string{"spec/"}}}}
-	if _, err := plan.WriteFreeze(w.planPath, w.repo, p); err != nil {
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, dir := freezeRunner(t, w, p)
@@ -143,7 +143,7 @@ func TestFreezeFailedCopyLeavesTreeClean(t *testing.T) {
 		{ID: "s", Run: "true", Files: []string{"spec/"}},
 		{ID: "t", Run: "true", Files: []string{"other/"}},
 	}}
-	if _, err := plan.WriteFreeze(w.planPath, w.repo, written); err != nil {
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, written, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The second check now names an entry that matches no file.
@@ -169,4 +169,36 @@ func TestFreezeBrokenManifestStopsInit(t *testing.T) {
 		t.Fatal("exit 0 with a broken freeze manifest")
 	}
 	eq(t, "dispatched", len(ex.calls), 0)
+}
+
+// The checkout may change between the start command's look and the making of the
+// integration tree, so the tree's base itself is compared with the freeze.
+func TestFreezeRefusesABaseThatWasNotVerified(t *testing.T) {
+	w := newWaveRepo(t)
+	if err := plan.PutOverlay(w.planPath, "spec/lock.txt", []byte("frozen\n")); err != nil {
+		t.Fatal(err)
+	}
+	p := &plan.Plan{
+		Requirements: []plan.Requirement{{ID: "R1", Text: "r"}},
+		Properties:   []plan.Property{{ID: "P1", Requirement: "R1", Text: "p", By: []plan.Evidence{{Means: "pbt", Check: "s"}}}},
+		SpecChecks:   []plan.SpecCheck{{ID: "s", Run: "true", Files: []string{"spec/"}}},
+	}
+	if _, err := plan.WriteFreeze(w.planPath, w.repo, plan.Start{}, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, dir := freezeRunner(t, w, p)
+	verified := w.git(dir, "rev-parse", "HEAD")
+	writeFile(t, filepath.Join(dir, "late.txt"), "late\n")
+	w.git(dir, "add", "late.txt")
+	w.git(dir, "commit", "-q", "-m", "late")
+	r.base = w.git(dir, "rev-parse", "HEAD")
+	if err := r.applyFreeze(); err == nil || !strings.Contains(err.Error(), "the code that spec check s runs changed since it was verified: run agent-exec plan next") {
+		t.Fatalf("applyFreeze = %v", err)
+	}
+	eq(t, "freeze commits", freezeCommits(t, w, dir), 0)
+	r.base = verified
+	if err := r.applyFreeze(); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "freeze commits", freezeCommits(t, w, dir), 1)
 }

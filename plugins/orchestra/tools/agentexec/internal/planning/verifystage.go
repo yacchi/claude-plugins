@@ -119,17 +119,25 @@ func verifierKey(p *plan.Plan, c plan.SpecCheck) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// issueKey is what the attempts of c count against: verifierKey, and for a check
-// with a command also the repository, without the frozen files and with them.
-func (s *verifyStage) issueKey(c plan.SpecCheck) string {
-	key := verifierKey(s.p, c)
+// issueKey is what the attempts of c count against: verifierKey and the version
+// of its tool, and for a check with a command also the code without the frozen
+// files, the other checks whose files are finished, and last the code with all
+// frozen files.
+func (s *verifyStage) issueKey(c plan.SpecCheck, recs map[string]VerifyRecord) string {
+	key, tool := verifierKey(s.p, c), toolVersion(s.at.Dir, c)
 	if c.Run == "" {
-		return key
+		return strings.Join([]string{key, tool, "", "", ""}, "@")
 	}
-	// A repository that cannot be read gives "": the attempts count on.
-	base, _ := plan.CodeBase(s.planPath, s.root, s.p)
-	code, _ := plan.CodeHash(s.planPath, s.root, s.p, c)
-	return strings.Join([]string{key, base, code}, "@")
+	// Code that cannot be read gives "": the attempts count on.
+	base, _ := plan.CodeBase(s.planPath, s.root, s.at, s.p)
+	code, _ := plan.CodeHash(s.planPath, s.root, s.at, s.p, c)
+	done := []string{}
+	for _, o := range s.p.SpecChecks {
+		if o.ID != c.ID && settled(s.planPath, s.root, s.p, o, recs) {
+			done = append(done, o.ID)
+		}
+	}
+	return strings.Join([]string{key, tool, base, strings.Join(done, ","), code}, "@")
 }
 
 // establishedBy reports whether check id is among the evidence of prop.
@@ -205,6 +213,7 @@ func stageLive(inFlight bool, issuedAt int64, now time.Time) bool {
 // verifyStage is one call's view of stage 5.
 type verifyStage struct {
 	planPath, abs, root string
+	at                  plan.Start // the code the checks run on
 	p                   *plan.Plan
 	st                  *State
 	checks              []plan.SpecCheck // those with files
@@ -234,7 +243,10 @@ func nextVerify(planPath, abs string, p *plan.Plan, st *State, in NextInput, lim
 	if root, ok := gitx.RepoRoot(repo); ok {
 		s.root = root
 	}
-	if plan.FreezeProblem(planPath, s.root, p) == "" {
+	if s.at, err = codeStart(s.root, st.Into); err != nil {
+		return Step{}, false, err
+	}
+	if freezeProblem(planPath, s.root, s.at, p) == "" {
 		return Step{}, false, nil
 	}
 	step, ok, err := s.next()
@@ -302,7 +314,7 @@ func (s *verifyStage) verifyChecks() (Step, bool, error) {
 		if s.st.Verifiers[c.ID].InFlight {
 			continue
 		}
-		if Verified(s.planPath, s.root, s.p, c, recs) {
+		if Verified(s.planPath, s.root, s.at, s.p, c, recs) {
 			// A later change to the check starts with fresh attempts.
 			delete(s.st.Verifiers, c.ID)
 			continue
@@ -321,23 +333,33 @@ func (s *verifyStage) verifyChecks() (Step, bool, error) {
 		}
 	}
 
-	// again are the checks whose spec passed and stands, on other code. They run
-	// once every other verifier is through: each of those edits frozen files, which
-	// are part of that code, so an earlier run would only be repeated.
+	// spent are the pending checks without attempts left.
+	spent := map[string]bool{}
+	for _, c := range pending {
+		spent[c.ID] = s.attempts(c, specVerified(s.planPath, s.root, s.p, c, recs), recs) >= MaxVerifyAttempts
+	}
+	// again are the checks whose spec passed and stands, on other code or with
+	// another tool. They run once every other verifier is through: each of those
+	// edits frozen files, which are part of that code, so an earlier run would only
+	// be repeated.
 	var ready, again []plan.SpecCheck
 	var waiting, stuck []string
 	for _, c := range pending {
-		if src, ok := s.p.RunsFrom(c); ok && !Verified(s.planPath, s.root, s.p, src, recs) {
+		if src, ok := s.p.RunsFrom(c); ok && !settled(s.planPath, s.root, s.p, src, recs) {
 			waiting = append(waiting, fmt.Sprintf("%s: waits for the runs of %s", c.ID, src.ID))
 			continue
 		}
 		codeOnly := specVerified(s.planPath, s.root, s.p, c, recs)
-		if n := s.attempts(c, codeOnly); n >= MaxVerifyAttempts {
+		if spent[c.ID] {
+			if missed := s.stillOpen(recs[c.ID].Without, spent, recs); len(missed) > 0 {
+				waiting = append(waiting, fmt.Sprintf("%s: failed without the frozen files of %s, and waits for them", c.ID, strings.Join(missed, ", ")))
+				continue
+			}
 			problems := s.fixes(c, recs)
 			for i, line := range problems {
 				problems[i] = strings.TrimPrefix(line, c.ID+": ")
 			}
-			stuck = append(stuck, fmt.Sprintf("%s: %s after %d attempts", c.ID, strings.Join(problems, "; "), n))
+			stuck = append(stuck, fmt.Sprintf("%s: %s after %d attempts", c.ID, strings.Join(problems, "; "), s.st.Verifiers[c.ID].Attempts))
 			continue
 		}
 		if codeOnly {
@@ -370,8 +392,11 @@ func (s *verifyStage) verifyChecks() (Step, bool, error) {
 		if s.limit > 0 && running >= s.limit {
 			break
 		}
+		if !rerun && s.sharesFiles(c) {
+			continue // two verifiers would write one file
+		}
 		w := s.writer(c, s.fixes(c, recs))
-		s.setVerifier(c.ID, VerifierRecord{Hash: s.issueKey(c), Attempts: s.attempts(c, rerun) + 1,
+		s.setVerifier(c.ID, VerifierRecord{Hash: s.issueKey(c, recs), Attempts: s.attempts(c, rerun, recs) + 1,
 			InFlight: true, IssuedAt: s.now.Unix(), Writer: &w})
 		writers = append(writers, w)
 		running++
@@ -387,6 +412,25 @@ func (s *verifyStage) verifyChecks() (Step, bool, error) {
 		return s.stuck(waiting), true, nil
 	}
 	return Step{}, false, nil
+}
+
+// stillOpen are the checks in ids that a verifier may yet finish.
+func (s *verifyStage) stillOpen(ids []string, spent map[string]bool, recs map[string]VerifyRecord) []string {
+	var out []string
+	for _, id := range ids {
+		if o, ok := s.p.SpecCheck(id); ok && !spent[id] && !settled(s.planPath, s.root, s.p, o, recs) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// sharesFiles reports whether a verifier in flight writes a file of c. A runs
+// file does not count: plan verify writes it, and in one piece.
+func (s *verifyStage) sharesFiles(c plan.SpecCheck) bool {
+	return slices.ContainsFunc(s.checks, func(o plan.SpecCheck) bool {
+		return o.ID != c.ID && s.st.Verifiers[o.ID].InFlight && plan.ShareFiles(s.p, c, o)
+	})
 }
 
 // install is the step that asks the user for the tools the pending checks lack.
@@ -429,18 +473,20 @@ func (s *verifyStage) setVerifier(id string, rec VerifierRecord) {
 	s.st.Verifiers[id] = rec
 }
 
-// attempts is how many verifiers were issued for c as the plan and the
-// repository have it now. The frozen files count only when codeOnly is true, the
-// spec of c passed on other code: then another check's verifier moved them.
-// While c itself fails, its own edits and theirs must not start the count again.
-func (s *verifyStage) attempts(c plan.SpecCheck, codeOnly bool) int {
+// attempts is how many verifiers were issued for c as the plan and the code are
+// now. The frozen files themselves count only when codeOnly is true, the spec of
+// c passed on other code: then another check's verifier moved them. While c
+// itself fails, its own edits must not start the count again, nor those of a
+// check that is not through; one that got through does, once, because c was
+// judged without its files until then.
+func (s *verifyStage) attempts(c plan.SpecCheck, codeOnly bool, recs map[string]VerifyRecord) int {
 	rec, ok := s.st.Verifiers[c.ID]
 	if !ok {
 		return 0
 	}
-	issued, now := strings.Split(rec.Hash, "@"), strings.Split(s.issueKey(c), "@")
-	if !codeOnly && len(issued) == 3 && len(now) == 3 {
-		issued, now = issued[:2], now[:2]
+	issued, now := strings.Split(rec.Hash, "@"), strings.Split(s.issueKey(c, recs), "@")
+	if !codeOnly && len(issued) == len(now) {
+		issued, now = issued[:len(now)-1], now[:len(now)-1]
 	}
 	if !slices.Equal(issued, now) {
 		return 0
@@ -453,7 +499,7 @@ func (s *verifyStage) attempts(c plan.SpecCheck, codeOnly bool) int {
 // verifier was given. A check that is new or changed in the plan has none.
 func (s *verifyStage) fixes(c plan.SpecCheck, recs map[string]VerifyRecord) []string {
 	if specVerified(s.planPath, s.root, s.p, c, recs) {
-		return []string{c.ID + ": passed, but the repository or another check's frozen files changed since; " +
+		return []string{c.ID + ": passed, but the code, its tool or another check's frozen files changed since; " +
 			"run plan verify again, and edit a frozen file only if it fails"}
 	}
 	rec, ok := s.st.Verifiers[c.ID]
@@ -607,7 +653,7 @@ func (s *verifyStage) review() (step Step, ok, again bool, err error) {
 // files at that moment, so an edit since the checks were looked at would be
 // frozen without a pass: then it is taken back and again asks for another look.
 func (s *verifyStage) freeze(hash string) (step Step, ok, again bool, err error) {
-	f, err := plan.WriteFreeze(s.planPath, s.root, s.p)
+	f, err := plan.WriteFreeze(s.planPath, s.root, s.at, s.p, freezeTools(s.at, s.p))
 	if err != nil {
 		return Step{}, false, false, err
 	}
@@ -618,6 +664,9 @@ func (s *verifyStage) freeze(hash string) (step Step, ok, again bool, err error)
 	stands := f.Hash == hash
 	for id, code := range f.Code {
 		stands = stands && recs[id].Code == code
+	}
+	for id, tool := range f.Tools {
+		stands = stands && recs[id].StartTool == tool
 	}
 	if stands {
 		return Step{}, false, false, nil
@@ -691,10 +740,14 @@ func (s *verifyStage) verifyAgain(back map[string][]string) error {
 	}); err != nil {
 		return err
 	}
+	recs, err := loadVerifyLocked(s.planPath)
+	if err != nil {
+		return err
+	}
 	for _, c := range s.checks {
 		if fixes, ok := back[c.ID]; ok {
 			w := s.writer(c, fixes)
-			s.setVerifier(c.ID, VerifierRecord{Hash: s.issueKey(c), Writer: &w})
+			s.setVerifier(c.ID, VerifierRecord{Hash: s.issueKey(c, recs), Writer: &w})
 		}
 	}
 	return removeFreezeVerdict(FreezeReviewPath(s.abs))

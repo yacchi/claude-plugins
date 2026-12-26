@@ -156,7 +156,7 @@ func addWaveRunCommands(parent *cobra.Command) {
 				return err
 			}
 		}
-		if err := waveRunFreezeCheck(cmd.OutOrStdout(), o.Plan, o.Repo, runFormat.is("text")); err != nil {
+		if err := waveRunFreezeCheck(cmd.OutOrStdout(), o, runFormat.is("text")); err != nil {
 			return err
 		}
 		if err := waveRunPreflight(cmd.OutOrStdout(), o.Repo, o.Uncommitted, runFormat.is("text")); err != nil {
@@ -219,21 +219,25 @@ func waveRunRepoCheck(out io.Writer, planPath string, text bool) error {
 }
 
 // waveRunFreezeCheck refuses a start whose plan has spec checks that are not
-// frozen, or whose frozen spec changed since it was verified: the packages
-// would be built on a spec that no check has established. It only looks, so a
-// refusal creates no tree, request workspace or state directory. A plan that
+// frozen, whose frozen spec changed since it was verified, or whose checks passed
+// on other code than this start gives the packages: they would be built on a
+// spec that no check has established there. A refusal creates no tree, request
+// workspace or state directory. A plan that
 // does not load, or a directory outside any repository, is left to the runner
 // to report.
-func waveRunFreezeCheck(out io.Writer, planPath, repo string, text bool) error {
-	p, err := plan.Load(planPath)
+func waveRunFreezeCheck(out io.Writer, o runner.Options, text bool) error {
+	p, err := plan.Load(o.Plan)
 	if err != nil {
 		return nil
 	}
-	root, ok := gitx.RepoRoot(repo)
+	root, ok := gitx.RepoRoot(o.Repo)
 	if !ok {
 		return nil
 	}
-	reason := plan.FreezeProblem(planPath, root, p)
+	reason, err := planning.WaveProblem(o.Plan, root, o.Into, o.Uncommitted, p)
+	if err != nil {
+		return exitf(1, "wave run: %s", err)
+	}
 	if reason == "" {
 		return nil
 	}

@@ -282,10 +282,10 @@ func TestFreezeProblemNamesWhatChanged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newFreezeEnv(t)
 			p := spec("spec/")
-			if _, err := WriteFreeze(env.plan, env.repo, p); err != nil {
+			if _, err := WriteFreeze(env.plan, env.repo, Start{}, p, nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := FreezeProblem(env.plan, env.repo, p); got != "" {
+			if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != "" {
 				t.Fatalf("unchanged spec reported %q", got)
 			}
 			tc.change(t, env, p)
@@ -294,7 +294,7 @@ func TestFreezeProblemNamesWhatChanged(t *testing.T) {
 				named = env.plan
 			}
 			want := "the frozen spec changed since it was verified (" + named + "): run agent-exec plan next until it answers done"
-			if got := FreezeProblem(env.plan, env.repo, p); got != want {
+			if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != want {
 				t.Fatalf("FreezeProblem = %q, want %q", got, want)
 			}
 		})
@@ -305,10 +305,10 @@ func TestFreezeProblemNotFrozen(t *testing.T) {
 	env := newFreezeEnv(t)
 	p := spec("spec/")
 	want := "the plan's spec checks are not frozen: run agent-exec plan next until it answers done"
-	if got := FreezeProblem(env.plan, env.repo, p); got != want {
+	if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != want {
 		t.Fatalf("no manifest: %q", got)
 	}
-	if got := FreezeProblem(env.plan, env.repo, spec()); got != "" {
+	if got := FreezeProblem(env.plan, env.repo, Start{}, spec()); got != "" {
 		t.Fatalf("a plan without files reported %q", got)
 	}
 }
@@ -328,7 +328,7 @@ func TestLoadFreezeAbsentAndBroken(t *testing.T) {
 
 func TestWriteFreezeEmptyListsAreArrays(t *testing.T) {
 	env := newFreezeEnv(t)
-	f, err := WriteFreeze(env.plan, env.repo, &Plan{})
+	f, err := WriteFreeze(env.plan, env.repo, Start{}, &Plan{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +447,7 @@ func TestWriteFreezeThenProblemIsEmpty(t *testing.T) {
 	env := newFreezeEnv(t)
 	mustWrite(t, env.frozen(), "spec/a.txt", "o\n")
 	p := spec("spec/")
-	f, err := WriteFreeze(env.plan, env.repo, p)
+	f, err := WriteFreeze(env.plan, env.repo, Start{}, p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func TestWriteFreezeThenProblemIsEmpty(t *testing.T) {
 	if err != nil || loaded == nil || loaded.Hash != f.Hash {
 		t.Fatalf("LoadFreeze = %v, %v", loaded, err)
 	}
-	if got := FreezeProblem(env.plan, env.repo, p); got != "" {
+	if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != "" {
 		t.Fatalf("FreezeProblem after WriteFreeze = %q", got)
 	}
 }

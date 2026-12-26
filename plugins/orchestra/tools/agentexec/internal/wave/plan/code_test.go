@@ -42,7 +42,7 @@ func codeEnv(t *testing.T) (freezeEnv, *Plan) {
 
 func codeHashOf(t *testing.T, env freezeEnv, p *Plan) string {
 	t.Helper()
-	h, err := CodeHash(env.plan, env.repo, p, p.SpecChecks[0])
+	h, err := CodeHash(env.plan, env.repo, Start{}, p, p.SpecChecks[0])
 	if err != nil || h == "" {
 		t.Fatalf("CodeHash = %q, %v", h, err)
 	}
@@ -68,8 +68,12 @@ func TestCodeHashFollowsContentNotCommits(t *testing.T) {
 		{"tracked edit", func() { mustWrite(t, env.repo, "src.txt", "two\n") }, false},
 		{"staged", func() { codeTestGit(t, env.repo, "add", "src.txt") }, true},
 		{"committed", func() { codeTestGit(t, env.repo, "commit", "-q", "-m", "two") }, true},
-		{"untracked file", func() { mustWrite(t, env.repo, "new.txt", "n\n") }, false},
-		{"added", func() { codeTestGit(t, env.repo, "add", "new.txt") }, true},
+		{"untracked file", func() { mustWrite(t, env.repo, "new.txt", "n\n") }, true},
+		{"added", func() { codeTestGit(t, env.repo, "add", "new.txt") }, false},
+		{"stale file under a frozen entry", func() {
+			mustWrite(t, env.repo, "spec/later/.cache/x", "x\n")
+			codeTestGit(t, env.repo, "add", "spec/later")
+		}, false},
 		{"mode", func() {
 			if err := os.Chmod(filepath.Join(env.repo, "src.txt"), 0o755); err != nil {
 				t.Fatal(err)
@@ -124,14 +128,17 @@ func TestCodeHashLeavesOutWhatTheStageWrites(t *testing.T) {
 	env, p := codeEnv(t)
 	env.plan = filepath.Join(env.repo, "plans", "plan.json")
 	mustWrite(t, env.repo, "plans/plan.json", "{}\n")
+	codeTestGit(t, env.repo, "add", "-A")
 	base := codeHashOf(t, env, p)
 	for _, rel := range []string{"plan.verify.json", "plan.verify.json.lock", "plan.verify.json.c.lock", ".plan.verify.json.tmp-1", "plan.freeze.json", "plan.planning.json", "frozen/spec/a.txt"} {
 		mustWrite(t, env.repo, "plans/"+rel, "x\n")
+		codeTestGit(t, env.repo, "add", "-A")
 		if codeHashOf(t, env, p) != base {
 			t.Errorf("%s changed the digest", rel)
 		}
 	}
 	mustWrite(t, env.repo, "plans/plan.go", "package plans\n")
+	codeTestGit(t, env.repo, "add", "-A")
 	if codeHashOf(t, env, p) == base {
 		t.Error("code beside the plan did not change the digest")
 	}
@@ -159,10 +166,16 @@ func TestMaterializeCodeMakesTheTreeCurrent(t *testing.T) {
 	if err := os.Symlink("src.txt", filepath.Join(env.repo, "link")); err != nil {
 		t.Fatal(err)
 	}
+	mustWrite(t, env.repo, "out/forced", "forced\n")
+	codeTestGit(t, env.repo, "add", "-f", "out/forced")
+	for _, rel := range []string{"日本語 名.txt", ".gitignore", "swap/inner", "link", "gone.txt", "swap", "dir"} {
+		codeTestGit(t, env.repo, "add", "-A", "--", rel)
+	}
+	mustWrite(t, env.repo, "note.md", "untracked\n")
 	mustWrite(t, env.frozen(), "spec/a.txt", "overlay a\n")
 	mustWrite(t, env.frozen(), "spec/b.txt", "overlay b\n")
 
-	code, err := MaterializeCode(env.plan, env.repo, p, p.SpecChecks[0], tree)
+	code, err := MaterializeCode(env.plan, env.repo, Start{}, p, p.SpecChecks[0], p.SpecChecks, tree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,12 +183,12 @@ func TestMaterializeCodeMakesTheTreeCurrent(t *testing.T) {
 		t.Errorf("the tree's digest %s, want the repository's %s", code, want)
 	}
 	for rel, want := range map[string]string{"src.txt": "two\n", "日本語 名.txt": "j\n", "swap/inner": "i\n", "dir": "now a file\n",
-		"link": "two\n", "spec/a.txt": "overlay a\n", "spec/b.txt": "overlay b\n"} {
+		"link": "two\n", "out/forced": "forced\n", "spec/a.txt": "overlay a\n", "spec/b.txt": "overlay b\n"} {
 		if got := mustRead(t, tree, rel); got != want {
 			t.Errorf("%s = %q, want %q", rel, got, want)
 		}
 	}
-	for _, rel := range []string{"gone.txt", "stray.txt", "out/x"} {
+	for _, rel := range []string{"gone.txt", "stray.txt", "out/x", "note.md"} {
 		if exists(tree, rel) {
 			t.Errorf("%s is in the tree", rel)
 		}
@@ -183,7 +196,7 @@ func TestMaterializeCodeMakesTheTreeCurrent(t *testing.T) {
 	if got := mustRead(t, env.repo, "spec/a.txt"); got != "repo a\n" {
 		t.Errorf("the checkout changed: %q", got)
 	}
-	if _, err := MaterializeCode(env.plan, env.repo, p, p.SpecChecks[0], env.repo); err == nil || !strings.Contains(err.Error(), "checkout itself") {
+	if _, err := MaterializeCode(env.plan, env.repo, Start{}, p, p.SpecChecks[0], p.SpecChecks, env.repo); err == nil || !strings.Contains(err.Error(), "checkout itself") {
 		t.Errorf("the checkout as the tree: %v", err)
 	}
 }
@@ -191,25 +204,25 @@ func TestMaterializeCodeMakesTheTreeCurrent(t *testing.T) {
 func TestFreezeProblemNamesTheCheckWhoseCodeChanged(t *testing.T) {
 	env, p := codeEnv(t)
 	p.SpecChecks[1].Files = []string{"spec/b.txt"}
-	f, err := WriteFreeze(env.plan, env.repo, p)
+	f, err := WriteFreeze(env.plan, env.repo, Start{}, p, nil)
 	if err != nil || len(f.Code) != 2 {
 		t.Fatalf("%+v, %v", f, err)
 	}
-	if got := FreezeProblem(env.plan, env.repo, p); got != "" {
+	if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != "" {
 		t.Fatalf("unchanged: %q", got)
 	}
 	mustWrite(t, env.repo, "src.txt", "two\n")
 	want := "the code that spec check c runs changed since it was verified: run agent-exec plan next until it answers done"
-	if got := FreezeProblem(env.plan, env.repo, p); got != want {
+	if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	// A check that owes nothing before the freeze was never run on that code.
 	p.Properties[0].By = []Evidence{{Means: "tests", Check: "c"}, {Means: "tests", Check: "other"}}
-	if _, err := WriteFreeze(env.plan, env.repo, p); err != nil {
+	if _, err := WriteFreeze(env.plan, env.repo, Start{}, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, env.repo, "src.txt", "three\n")
-	if got := FreezeProblem(env.plan, env.repo, p); got != "" {
+	if got := FreezeProblem(env.plan, env.repo, Start{}, p); got != "" {
 		t.Errorf("owes nothing: %q", got)
 	}
 }

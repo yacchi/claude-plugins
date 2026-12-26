@@ -168,13 +168,39 @@ Frozen files must build before the code exists. They reach the code through one 
 
 Exit codes: 0 for `pass`, `running` and `nothing`; 1 for `fail`; 4 for `tool-missing`; 2 for a usage error; 3 for an invalid plan. `running` exits 0, so run the same command again. Problem lines read `<check>: <obligation> <outcome>`, with `: <note>` when there is one. The results are kept beside the plan, in `<plan stem>.verify.json`.
 
+A pass stands for the code it ran on, which is the code a wave starts from:
+
+1. the base of the integration tree that the plan's last `wave run --into` named, when that tree exists;
+2. else the HEAD of the session's request assembly;
+3. else what git tracks in the checkout, as it is on disk, uncommitted edits included.
+
+Each run of a check gets a new scratch tree with that code and the frozen files, and the tree is removed afterwards. A file git does not track is not in the code of case 3: a note in the repository costs nothing, and a failed check names such files, so `git add` those that the code needs.
+
+What makes a check run again:
+
+| Change | Checks that run again |
+|---|---|
+| its entry, its properties or their requirements in the plan, or one of its frozen files | that check |
+| the code above: a tracked file, a newly added file, another start | every check with a `run` command |
+| a frozen file of another check | every check with a `run` command |
+| the version of its tool, which `<plan stem>.verify.json` records | that check |
+
+Committing the same content changes nothing. Ignored files and the content of submodules are not looked at.
+
 ## 9. The stage and who writes what
 `plan next` runs stage 5 after the spec integration, and skips it when no spec check has files. The planner writes requirements, properties and checks. The verifier writes the frozen files. Implementing packages own the code and the binding file.
 
 - `install`: a check still needs a pass and a tool is missing. Nothing is spawned; `plan next` goes on once the user has installed the tool.
 - `verify`: the agent `orchestra:orchestra-verifier` writes the frozen files under the plan's `frozen/` overlay. One per check that has files and is not yet verified.
+  Verifiers run at the same time, except two checks that share a file. While they do, a check runs without the frozen files of the checks that have not passed, so a half-written file costs it no attempt. Once all have passed, the checks that ran without some file run once more. A verifier with `Fix: ... passed, but the code, its tool or another check's frozen files changed` only runs `plan verify` again.
 - `review`: the agent `orchestra:orchestra-review`, in mode freeze, once every check passes.
 - `done`: after the freeze manifest is written.
+
+`wave run` starts only from the code that the checks passed on, and refuses anything else before it creates a tree. Settle uncommitted work before `plan next` reaches stage 5: `agent-exec isolate request start --uncommitted include|ignore` makes the assembly, and the checks then run on it. Without that step, the checks run on the checkout, and `wave run` answers:
+
+- `--uncommitted ignore` with tracked edits: they were verified, HEAD was not. Run `isolate request start --uncommitted ignore`, then `plan next` until `done`.
+- `--uncommitted include` with untracked files: no check ran with them. Run `isolate request start --uncommitted include`, then `plan next` until `done`; or list files that are not code in `.git/info/exclude`, which keeps the passes.
+- the code or a tool version changed since: run `plan next` until `done`. Only the checks named in the table of section 8 run again, and an unchanged spec is not reviewed again.
 
 ## 10. Replaying a model
 A runs file has one JSON object per line, with keys sorted and no spaces. `variant` is `reference`, or a broken id: a run of a wrong model that ends in a violation. `reach` is the class the run ends in, or `""`. `steps[0]` is always `init`. `action` is the model's step name, `picks` its choices, and `state` the model's variables after the step.

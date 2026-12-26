@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,14 +28,16 @@ type FrozenFile struct {
 // Freeze is the manifest that `plan next` writes once the freeze review has
 // passed. It records the plan's hash, the entries the checks cover and the
 // digest of every frozen file, so that a later change to any of them is named.
-// Code holds, per check that runs a command, the CodeHash it was verified on.
+// Code holds, per check that runs a command, the CodeHash it was verified on,
+// and Tools, per check with a tool, the version it was verified with.
 type Freeze struct {
 	Version int          `json:"version"`
 	Hash    string       `json:"hash"`
 	Entries []string     `json:"entries"`
 	Files   []FrozenFile `json:"files"`
 
-	Code map[string]string `json:"code,omitempty"`
+	Code  map[string]string `json:"code,omitempty"`
+	Tools map[string]string `json:"tools,omitempty"`
 }
 
 // errAbsent reports that a repository-relative path exists on neither side.
@@ -527,12 +530,13 @@ func PlanHash(planPath, repoRoot string, p *Plan) (string, error) {
 
 // WriteFreeze records the current spec as frozen: the plan hash, the union of
 // the checks' entries and the union of their frozen files, runs files included.
-func WriteFreeze(planPath, repoRoot string, p *Plan) (Freeze, error) {
+// tools is Freeze.Tools: this package does not know the tools.
+func WriteFreeze(planPath, repoRoot string, at Start, p *Plan, tools map[string]string) (Freeze, error) {
 	hash, err := PlanHash(planPath, repoRoot, p)
 	if err != nil {
 		return Freeze{}, err
 	}
-	code, err := checkCode(planPath, repoRoot, p)
+	code, err := checkCode(planPath, repoRoot, at, p)
 	if err != nil {
 		return Freeze{}, err
 	}
@@ -564,7 +568,7 @@ func WriteFreeze(planPath, repoRoot string, p *Plan) (Freeze, error) {
 		list = append(list, FrozenFile{Path: file, SHA256: sum})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
-	f := Freeze{Version: 1, Hash: hash, Entries: entries, Files: list, Code: code}
+	f := Freeze{Version: 1, Hash: hash, Entries: entries, Files: list, Code: code, Tools: tools}
 	if err := fsutil.AtomicWriteJSON(FreezePath(planPath), f, 0o644); err != nil {
 		return Freeze{}, err
 	}
@@ -589,27 +593,37 @@ func LoadFreeze(planPath string) (*Freeze, error) {
 	return &f, nil
 }
 
-// FreezeProblem says why a wave may not start on the spec, or "" when it may.
-// It names the first file that changed since the manifest was written, or the
-// plan file itself when only a property or requirement text changed. When the
-// spec is unchanged but the code that a check runs is not, it names the check.
-func FreezeProblem(planPath, repoRoot string, p *Plan) string {
-	hasFiles := false
-	for _, c := range p.SpecChecks {
-		if len(c.Files) > 0 {
-			hasFiles = true
-		}
+// rerun is what every freeze problem asks for.
+const rerun = "run agent-exec plan next until it answers done"
+
+// HasFrozen reports whether any spec check of p has files, so that a wave needs
+// a freeze.
+func HasFrozen(p *Plan) bool {
+	return slices.ContainsFunc(p.SpecChecks, func(c SpecCheck) bool { return len(c.Files) > 0 })
+}
+
+// FreezeProblem says why a wave may not start on the spec from at, or "" when it
+// may: SpecProblem, else CodeProblem.
+func FreezeProblem(planPath, repoRoot string, at Start, p *Plan) string {
+	if why := SpecProblem(planPath, repoRoot, p); why != "" {
+		return why
 	}
-	if !hasFiles {
+	return CodeProblem(planPath, repoRoot, at, p)
+}
+
+// SpecProblem says why the spec does not stand as frozen, or "". It names the
+// first file that changed since the manifest was written, or the plan file
+// itself when only a property or requirement text changed.
+func SpecProblem(planPath, repoRoot string, p *Plan) string {
+	if !HasFrozen(p) {
 		return ""
 	}
-	notFrozen := "the plan's spec checks are not frozen: run agent-exec plan next until it answers done"
 	f, err := LoadFreeze(planPath)
 	if err != nil || f == nil {
-		return notFrozen
+		return "the plan's spec checks are not frozen: " + rerun
 	}
 	changed := func(file string) string {
-		return fmt.Sprintf("the frozen spec changed since it was verified (%s): run agent-exec plan next until it answers done", file)
+		return fmt.Sprintf("the frozen spec changed since it was verified (%s): %s", file, rerun)
 	}
 	manifest := make(map[string]bool, len(f.Files))
 	for _, mf := range f.Files {
@@ -624,7 +638,7 @@ func FreezeProblem(planPath, repoRoot string, p *Plan) string {
 	}
 	hash, herr := PlanHash(planPath, repoRoot, p)
 	if herr == nil && hash == f.Hash {
-		return codeProblem(planPath, repoRoot, p, f)
+		return ""
 	}
 	for _, c := range p.SpecChecks {
 		ff, err := FrozenFiles(planPath, repoRoot, c)
@@ -640,15 +654,20 @@ func FreezeProblem(planPath, repoRoot string, p *Plan) string {
 	return changed(planPath)
 }
 
-// codeProblem is the part of FreezeProblem about the code the checks run.
-func codeProblem(planPath, repoRoot string, p *Plan, f *Freeze) string {
-	code, err := checkCode(planPath, repoRoot, p)
+// CodeProblem names the check whose code at the start is not what the freeze was
+// verified on, or is "". A plan without a readable manifest is SpecProblem's.
+func CodeProblem(planPath, repoRoot string, at Start, p *Plan) string {
+	f, err := LoadFreeze(planPath)
+	if err != nil || f == nil {
+		return ""
+	}
+	code, err := checkCode(planPath, repoRoot, at, p)
 	if err != nil {
-		return fmt.Sprintf("the code that the spec checks run cannot be read (%v): repair the repository, then run agent-exec plan next until it answers done", err)
+		return fmt.Sprintf("the code that the spec checks run cannot be read (%v): repair the repository, then %s", err, rerun)
 	}
 	for _, c := range p.SpecChecks {
 		if code[c.ID] != f.Code[c.ID] {
-			return fmt.Sprintf("the code that spec check %s runs changed since it was verified: run agent-exec plan next until it answers done", c.ID)
+			return fmt.Sprintf("the code that spec check %s runs changed since it was verified: %s", c.ID, rerun)
 		}
 	}
 	return ""

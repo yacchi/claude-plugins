@@ -132,12 +132,13 @@ func (e *vstageEnv) record(id, status string, rec VerifyRecord) {
 	if rec.Hash, err = plan.CheckHash(e.planPath, e.repo, p, c); err != nil {
 		e.t.Fatal(err)
 	}
-	if rec.Code, err = plan.CodeHash(e.planPath, e.repo, p, c); err != nil {
+	if rec.Code, err = plan.CodeHash(e.planPath, e.repo, plan.Start{}, p, c); err != nil {
 		e.t.Fatal(err)
 	}
 	if rec.Runs, err = runsDigest(e.planPath, e.repo, c); err != nil {
 		e.t.Fatal(err)
 	}
+	rec.StartTool = toolVersion(e.repo, c)
 	rec.Status = status
 	if err := updateVerify(e.planPath, func(recs map[string]VerifyRecord) { recs[id] = rec }); err != nil {
 		e.t.Fatal(err)

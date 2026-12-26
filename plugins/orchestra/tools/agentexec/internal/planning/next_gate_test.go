@@ -133,7 +133,7 @@ func nextRecordPass(t *testing.T, planPath string, p *plan.Plan, c plan.SpecChec
 	if !ok {
 		t.Fatal("the test does not run in a git repository")
 	}
-	code, err := plan.CodeHash(planPath, root, p, c)
+	code, err := plan.CodeHash(planPath, root, plan.Start{}, p, c)
 	if err != nil {
 		t.Fatal(err)
 	}

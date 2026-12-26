@@ -20,6 +20,7 @@ import (
 // generates, checks counts the calls that answer obligations.
 var vrunFake struct {
 	missing bool
+	version string
 	gen     []byte
 	checks  int
 }
@@ -34,15 +35,15 @@ func (vrunTool) Info() plan.ToolInfo {
 	return plan.ToolInfo{ID: "vrun-fake", Means: []string{"model-check", "proof"}, Runs: true}
 }
 
-func (vrunTool) Version() string { return "0.1.0" }
+func (vrunTool) Version() string { return vrunFake.version }
 
 func (vrunTool) Parts(goos, goarch string) []formal.Part { return nil }
 
 func (vrunTool) Locate(dir string) (formal.Located, error) {
 	if vrunFake.missing {
-		return formal.Located{}, &formal.Missing{Tool: "vrun-fake", Version: "0.1.0", Why: "not installed", Install: "agent-exec tools install vrun-fake"}
+		return formal.Located{}, &formal.Missing{Tool: "vrun-fake", Version: vrunFake.version, Why: "not installed", Install: "agent-exec tools install vrun-fake"}
 	}
-	return formal.Located{Version: "0.1.0"}, nil
+	return formal.Located{Version: vrunFake.version}, nil
 }
 
 func (vrunTool) Check(ctx context.Context, l formal.Located, j formal.Job) []formal.Result {
@@ -63,6 +64,7 @@ func vrunReset(t *testing.T) {
 	t.Helper()
 	vrunRegisterOnce.Do(func() { formal.Register(vrunTool{}) })
 	vrunFake.missing = false
+	vrunFake.version = "0.1.0"
 	vrunFake.gen = nil
 	vrunFake.checks = 0
 }
@@ -315,12 +317,12 @@ func TestVrunEditedRunsFileIsNotVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, _ := p.SpecCheck("gen")
-	if !Verified(planPath, repo, p, c, recs) {
+	if !Verified(planPath, repo, plan.Start{Dir: repo}, p, c, recs) {
 		t.Fatalf("a passing check with its runs in force is not verified")
 	}
 
 	vrunWrite(t, filepath.Join(filepath.Dir(planPath), "frozen", "spec", "runs.jsonl"), "{\"variant\":\"edited\"}\n")
-	if Verified(planPath, repo, p, c, recs) {
+	if Verified(planPath, repo, plan.Start{Dir: repo}, p, c, recs) {
 		t.Errorf("a runs file edited by hand still counts as verified")
 	}
 }

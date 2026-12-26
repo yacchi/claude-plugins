@@ -45,10 +45,18 @@ func VerifyPath(planPath string) string {
 // VerifyRecord is what the last run of one spec check left: the hash of the
 // check it ran against, the digest of the code its command ran on ("" when it
 // runs none), its status, its results, the install commands it needed and the
-// digest of the runs file in force after the run.
+// digest of the runs file in force after the run. Tool is the tool that ran, with
+// its version; StartTool is the version that the code without the frozen files
+// resolves to, which is what a later look can compare. Without names the checks
+// whose frozen files were left out because their verifiers were not through.
 type VerifyRecord struct {
-	Hash    string          `json:"hash"`
-	Code    string          `json:"code,omitempty"`
+	Hash    string   `json:"hash"`
+	Code    string   `json:"code,omitempty"`
+	Without []string `json:"without,omitempty"`
+	Tool    string   `json:"tool,omitempty"`
+
+	StartTool string `json:"start_tool,omitempty"`
+
 	Status  string          `json:"status"`
 	Results []formal.Result `json:"results"`
 	Install []string        `json:"install"`
@@ -185,22 +193,52 @@ func adoptRuns(planPath, repoRoot, tree string, c plan.SpecCheck) error {
 }
 
 // Verified reports whether check c needs no run: it owes nothing, or its record
-// passed against the current hash, the code its command runs as it is now and,
-// for a check with runs, the runs file in force. A record of anything older is
-// not reused.
-func Verified(planPath, repoRoot string, p *plan.Plan, c plan.SpecCheck, recs map[string]VerifyRecord) bool {
-	if len(plan.Wants(p, c)) == 0 {
-		return true
-	}
-	if !specVerified(planPath, repoRoot, p, c, recs) {
+// passed against the current hash, the code its command runs as it is now, the
+// version of its tool and, for a check with runs, the runs file in force. A
+// record of anything older is not reused.
+func Verified(planPath, repoRoot string, at plan.Start, p *plan.Plan, c plan.SpecCheck, recs map[string]VerifyRecord) bool {
+	return len(plan.Wants(p, c)) == 0 || passStands(planPath, repoRoot, at, p, c, p.SpecChecks, recs)
+}
+
+// passStands is Verified for a check that owes something, with the frozen files
+// of c and of the checks in with only.
+func passStands(planPath, repoRoot string, at plan.Start, p *plan.Plan, c plan.SpecCheck, with []plan.SpecCheck, recs map[string]VerifyRecord) bool {
+	if !specVerified(planPath, repoRoot, p, c, recs) || recs[c.ID].StartTool != toolVersion(at.Dir, c) {
 		return false
 	}
-	code, err := plan.CodeHash(planPath, repoRoot, p, c)
+	code, err := plan.CodeHashWith(planPath, repoRoot, at, p, c, with)
 	return err == nil && recs[c.ID].Code == code
 }
 
-// specVerified is Verified without the code: check c passed on its spec as it
-// is now, but perhaps on another state of the repository.
+// settled reports whether the frozen files of check c are finished: it passed on
+// them, or it owes nothing and so nobody writes them.
+func settled(planPath, repoRoot string, p *plan.Plan, c plan.SpecCheck, recs map[string]VerifyRecord) bool {
+	return len(plan.Wants(p, c)) == 0 || specVerified(planPath, repoRoot, p, c, recs)
+}
+
+// frozenWith splits the other checks of p into those whose frozen files a run of
+// c sees and the ids of those it does not. While verifiers are at work, a file
+// of a check that has not passed may be half written, and c must not fail over
+// it. A pass without some check's files does not stand for the freeze: c runs
+// again once all are through.
+func frozenWith(planPath, repoRoot string, p *plan.Plan, c plan.SpecCheck, st State, recs map[string]VerifyRecord) (with []plan.SpecCheck, without []string) {
+	if c.Run == "" || len(st.Verifiers) == 0 {
+		return p.SpecChecks, nil
+	}
+	for _, o := range p.SpecChecks {
+		switch {
+		case o.ID == c.ID:
+		case settled(planPath, repoRoot, p, o, recs):
+			with = append(with, o)
+		case len(o.Files) > 0:
+			without = append(without, o.ID)
+		}
+	}
+	return with, without
+}
+
+// specVerified is Verified without the code and the tool: check c passed on its
+// spec as it is now, but perhaps on other code or with another version.
 func specVerified(planPath, repoRoot string, p *plan.Plan, c plan.SpecCheck, recs map[string]VerifyRecord) bool {
 	rec, ok := recs[c.ID]
 	if !ok || rec.Status != verifyPass {
@@ -413,14 +451,24 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 	if err != nil {
 		return VerifyCheck{}, nil, nil, err
 	}
-	if maker, ok := p.RunsFrom(c); ok && !Verified(planPath, root, p, maker, recs) {
+	st, err := Load(planPath)
+	if err != nil {
+		return VerifyCheck{}, nil, nil, err
+	}
+	at, err := codeStart(root, st.Into)
+	if err != nil {
+		return VerifyCheck{}, nil, nil, err
+	}
+	// The runs depend on the maker's files, not on the code.
+	if maker, ok := p.RunsFrom(c); ok && !settled(planPath, root, p, maker, recs) {
 		// Nothing is recorded for this: the check did not run, so a stale record
 		// of it must not be taken for its outcome.
 		msg := fmt.Sprintf("%s: needs the runs of %s: agent-exec plan verify --check %s comes first", c.ID, maker.ID, maker.ID)
 		return VerifyCheck{ID: c.ID, Status: verifyFail, Results: []formal.Result{}}, []string{msg}, nil, nil
 	}
 
-	if Verified(planPath, root, p, c, recs) {
+	with, without := frozenWith(planPath, root, p, c, st, recs)
+	if passStands(planPath, root, at, p, c, with, recs) || Verified(planPath, root, at, p, c, recs) {
 		return VerifyCheck{ID: c.ID, Status: verifyPass, Results: recs[c.ID].Results}, nil, nil, nil
 	}
 
@@ -429,8 +477,13 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 	removeLeftScratch(planPath, root, c.ID)
 	task := verifyTask(planPath, c.ID)
 	defer func() { _, _ = isolate.Remove(root, task, true, "") }()
+	onto := at.Commit
+	if onto == "" {
+		onto = "HEAD" // fillScratch adds what differs from it
+	}
 	created, err := isolate.Create(root, task, isolate.CreateOptions{
 		Backend:    isolate.BackendGit,
+		Onto:       onto,
 		Carry:      true,
 		CarryExtra: cfg.StringList("isolation", "carry_extra"),
 	})
@@ -442,7 +495,7 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 	}
 	tree := created.Path
 
-	hash, code, err := fillScratch(planPath, root, p, c, tree)
+	hash, code, err := fillScratch(planPath, root, at, p, c, with, tree)
 	if err != nil {
 		return saveFailedFiles(planPath, c.ID, err)
 	}
@@ -451,8 +504,9 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 		return saveFailedFiles(planPath, c.ID, err)
 	}
 
+	rec := VerifyRecord{Hash: hash, Code: code, Without: without, Tool: toolVersion(tree, c), StartTool: toolVersion(at.Dir, c)}
 	old, same := recs[c.ID]
-	same = same && old.Hash == hash && old.Code == code
+	same = same && old.Hash == hash && old.Code == code && old.Tool == rec.Tool
 	var passed []formal.Result
 	if same {
 		passed = old.Results
@@ -463,7 +517,7 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 	results, err := verify.Spec(tree, p, c, passed)
 	var missing *formal.Missing
 	if errors.As(err, &missing) {
-		rec := VerifyRecord{Hash: hash, Code: code, Status: verifyToolMissing, Results: []formal.Result{}, Install: []string{}}
+		rec.Status, rec.Results, rec.Install = verifyToolMissing, []formal.Result{}, []string{}
 		if same {
 			rec.Results = passingResults(old.Results)
 			rec.Runs = old.Runs
@@ -497,7 +551,17 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 			break
 		}
 	}
-	rec := VerifyRecord{Hash: hash, Code: code, Status: status, Results: results, Install: []string{}, Runs: runs}
+	if status == verifyFail && c.Run != "" {
+		var notes []string
+		if len(without) > 0 {
+			notes = append(notes, "ran without the frozen files of "+strings.Join(without, ", ")+", whose verifiers are not through")
+		}
+		if note := untrackedNote(planPath, root, at, p); note != "" {
+			notes = append(notes, note)
+		}
+		noteFailure(results, notes)
+	}
+	rec.Status, rec.Results, rec.Install, rec.Runs = status, results, []string{}, runs
 	if err := saveVerifyRecord(planPath, c.ID, rec); err != nil {
 		return VerifyCheck{}, nil, nil, err
 	}
@@ -512,20 +576,20 @@ const fillAttempts = 3
 // the check and the digest of its code. Both are read again after the copy: a
 // record must name the state that the check ran on, not one from just before an
 // edit.
-func fillScratch(planPath, root string, p *plan.Plan, c plan.SpecCheck, tree string) (hash, code string, err error) {
+func fillScratch(planPath, root string, at plan.Start, p *plan.Plan, c plan.SpecCheck, with []plan.SpecCheck, tree string) (hash, code string, err error) {
 	for attempt := 0; attempt < fillAttempts; attempt++ {
 		before, err := plan.CheckHash(planPath, root, p, c)
 		if err != nil {
 			return "", "", err
 		}
-		copied, err := plan.MaterializeCode(planPath, root, p, c, tree)
+		copied, err := plan.MaterializeCode(planPath, root, at, p, c, with, tree)
 		if err != nil {
 			return "", "", err
 		}
 		if hash, err = plan.CheckHash(planPath, root, p, c); err != nil {
 			return "", "", err
 		}
-		if code, err = plan.CodeHash(planPath, root, p, c); err != nil {
+		if code, err = plan.CodeHashWith(planPath, root, at, p, c, with); err != nil {
 			return "", "", err
 		}
 		if hash == before && code == copied {
@@ -533,6 +597,19 @@ func fillScratch(planPath, root string, p *plan.Plan, c plan.SpecCheck, tree str
 		}
 	}
 	return "", "", fmt.Errorf("the repository or the frozen files kept changing while the scratch tree was made; run agent-exec plan verify --check %s again once nothing edits them", c.ID)
+}
+
+// noteFailure adds notes to the first result that did not pass.
+func noteFailure(results []formal.Result, notes []string) {
+	for i := range results {
+		if !results[i].Passed() {
+			if results[i].Note != "" {
+				notes = append([]string{results[i].Note}, notes...)
+			}
+			results[i].Note = strings.Join(notes, "; ")
+			return
+		}
+	}
 }
 
 // saveFailedFiles records check id as failed because its frozen files could not

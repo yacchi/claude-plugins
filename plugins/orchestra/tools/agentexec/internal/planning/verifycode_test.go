@@ -58,8 +58,11 @@ func TestVcodePassStandsOnlyForTheCodeItRan(t *testing.T) {
 	vrunGit(t, repo, "commit", "-q", "-am", "two")
 	step("the same content committed", "one two ")
 
+	vrunWrite(t, filepath.Join(repo, "notes.md"), "n\n")
+	step("a file git does not track", "one two ")
 	vrunWrite(t, filepath.Join(repo, "new.txt"), "n\n")
-	step("untracked file", "one two two ")
+	vrunGit(t, repo, "add", "new.txt")
+	step("a new file, added", "one two two ")
 	vrunWrite(t, filepath.Join(repo, ".git", "info", "exclude"), "out/\n")
 	vrunWrite(t, filepath.Join(repo, "out", "x"), "build\n")
 	step("ignored file", "one two two ")

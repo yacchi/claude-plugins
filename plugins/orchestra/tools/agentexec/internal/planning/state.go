@@ -85,7 +85,7 @@ type IntegrationRecord struct {
 
 // VerifierRecord is the verifier plan next issued for one spec check.
 type VerifierRecord struct {
-	Hash     string  `json:"hash"`             // verifierKey of the check when issued
+	Hash     string  `json:"hash"`             // issueKey of the check when issued
 	Attempts int     `json:"attempts"`         // verifiers issued for this hash; 0 when the freeze review sent the check back
 	InFlight bool    `json:"in_flight"`        // issued and not reported back with --returned
 	IssuedAt int64   `json:"issued_at"`        // unix seconds
@@ -107,6 +107,7 @@ type State struct {
 	Plan          string                    `json:"plan"`    // absolute plan path
 	ID            string                    `json:"id,omitempty"`
 	Repo          string                    `json:"repo,omitempty"`
+	Into          string                    `json:"into,omitempty"` // the integration tree the last wave run of the plan named
 	Title         string                    `json:"title,omitempty"`
 	Round         int                       `json:"round"` // 0 none yet, 1 skeleton, 2 redo
 	Model         string                    `json:"model,omitempty"`

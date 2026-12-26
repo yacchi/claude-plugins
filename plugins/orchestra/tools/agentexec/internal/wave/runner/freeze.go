@@ -21,6 +21,11 @@ func (r *runner) applyFreeze() error {
 	if f == nil {
 		return nil
 	}
+	// The packages start from the integration tree's base. What the start command
+	// looked at may have changed before the tree was made.
+	if why := plan.CodeProblem(r.opts.Plan, r.root, plan.Start{Dir: r.intPath, Commit: r.base}, r.plan); why != "" {
+		return fmt.Errorf("the wave in %s starts from %s: %s", r.intPath, r.base, why)
+	}
 	r.frozen = f
 	trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
 	defer r.intLock.Unlock()
