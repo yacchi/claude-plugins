@@ -8,6 +8,7 @@ package watch
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -139,7 +140,7 @@ func parseEtime(s string) (float64, bool) {
 // Detach starts exe args (a `wave run` without --detach whose --state is
 // statePath) as a detached child in its own session, stdin /dev/null,
 // stdout and stderr in runner.log (truncated), and records it in
-// runner.pid. While a recorded runner of the same state lives it starts
+// runner.pid. While another runner of the same state lives it starts
 // nothing and answers status "running" instead of "detached".
 func Detach(statePath, exe string, args []string) (map[string]any, error) {
 	statePath = abs(statePath)
@@ -147,7 +148,7 @@ func Detach(statePath, exe string, args []string) (map[string]any, error) {
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
 		return nil, err
 	}
-	unlock, err := fsutil.Lock(PIDPath(statePath)+".lock", fsutil.Exclusive, 30*time.Second)
+	unlock, err := recordLock(statePath)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +158,19 @@ func Detach(statePath, exe string, args []string) (map[string]any, error) {
 	}
 	if rec, ok := ReadRecord(statePath); ok && rec.Alive(statePath) {
 		return answer("running", rec.PID), nil
+	}
+	// One started without --detach has no record. The child takes the lock
+	// itself, once this function has let go of the record.
+	free, err := takeRunLock(statePath)
+	var busy *BusyError
+	if errors.As(err, &busy) {
+		return answer("running", busy.PID), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := free(); err != nil {
+		return nil, err
 	}
 	out, err := os.Create(logPath)
 	if err != nil {

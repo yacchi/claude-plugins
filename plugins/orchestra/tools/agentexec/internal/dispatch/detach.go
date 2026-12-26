@@ -259,32 +259,32 @@ func AttachAnswerPath(cfg *config.Resolved, token string, result map[string]any)
 	}
 }
 
-// SuspicionsHead matches the line that opens the `Suspicions:` section of a
-// worker's reply; group 1 is what follows the colon on that line.
-var SuspicionsHead = regexp.MustCompile(`(?i)^[\s#*]*suspicions(?:[\s*]*:[\s*]*(.*)|[\s*]*)$`)
+// NotesHead matches the line that opens a section of a worker's reply written
+// for the instructor, `Suspicions:` or `Carry-over:`; group 1 is its name,
+// group 2 what follows the colon on that line.
+var NotesHead = regexp.MustCompile(`(?i)^[\s#*]*(suspicions|carry-over)(?:[\s*]*:[\s*]*(.*)|[\s*]*)$`)
 
-// suspicionsAt is the byte offset of the reply's last Suspicions line, or
-// len(answer) without one.
-func suspicionsAt(answer string) int {
-	at, offset := len(answer), 0
+// notesAt is the byte offset of the reply's first such line, or len(answer)
+// without one.
+func notesAt(answer string) int {
+	offset := 0
 	for _, line := range strings.SplitAfter(answer, "\n") {
-		if SuspicionsHead.MatchString(strings.TrimRight(line, "\r\n")) {
-			at = offset
+		if NotesHead.MatchString(strings.TrimRight(line, "\r\n")) {
+			return offset
 		}
 		offset += len(line)
 	}
-	return at
+	return len(answer)
 }
 
 // Summarize is a copy of result with `answer` cut to its first
 // SummaryAnswerChars code points (and answer_truncated: true) when longer. The
-// Suspicions section, which ends a reply, is kept whole: it is written for
-// whoever reads the summary.
+// sections for the instructor, which end a reply, are kept whole.
 func Summarize(result map[string]any) map[string]any {
 	out := maps.Clone(result)
 	a := out["answer"]
 	if answer, ok := a.(string); ok {
-		at := suspicionsAt(answer)
+		at := notesAt(answer)
 		if r := []rune(answer[:at]); len(r) > SummaryAnswerChars {
 			kept := string(r[:SummaryAnswerChars])
 			if at < len(answer) {

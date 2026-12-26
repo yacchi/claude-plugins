@@ -41,6 +41,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
 
 // Options are the `wave run` options. A nil pointer is "not given".
@@ -282,13 +283,21 @@ func errorReport(kind string, err error) Report {
 // no repository / integration worktree).
 func Run(ctx context.Context, o Options, d Deps) (Report, int) {
 	r := newRunner(ctx, o, d)
+	defer func() {
+		if r.release != nil {
+			_ = r.release()
+		}
+	}()
 	if err := r.init(); err != nil {
 		kind := "environment"
 		var unc *uncommittedError
+		var busy *watch.BusyError
 		if _, ok := err.(*plan.Error); ok {
 			kind = "plan"
 		} else if errors.As(err, &unc) {
 			kind = "uncommitted"
+		} else if errors.As(err, &busy) {
+			kind = "running"
 		}
 		rep := errorReport(kind, err)
 		return rep, ExitCode(rep)

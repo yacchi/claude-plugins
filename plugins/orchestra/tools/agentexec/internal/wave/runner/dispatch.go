@@ -151,7 +151,8 @@ func (r *runner) writeContext(pid, refreshNote, news string) (string, error) {
 		"Carry-over: anything you need changed outside files_owned goes, one "+
 			"self-contained instruction per line with file paths, into "+
 			state.CarryPath(r.statePath, pid)+" -- never "+
-			"into the code. Finish your own scope anyway.",
+			"into the code. If you cannot write that file, end your reply with a line "+
+			"`Carry-over:` and these lines. Finish your own scope anyway.",
 		"",
 		"Sweep before you finish, while you still hold the code: go once, in at most 3 "+
 			"batched calls, through every unit you changed or had to understand and ask what "+

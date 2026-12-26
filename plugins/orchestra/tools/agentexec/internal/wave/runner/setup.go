@@ -16,6 +16,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
 
 const (
@@ -44,6 +45,7 @@ type runner struct {
 
 	statePath, stateDir string
 	store               *state.Store
+	release             func() error // lets the next run have the state; nil: not claimed
 
 	// Only the scheduler goroutine changes plan, and it holds mu while workers
 	// run. It reads plan freely; a worker reads the packages under mu (pkg).
@@ -223,6 +225,9 @@ func (r *runner) init() error {
 		return err
 	}
 	warnings := plan.Lint(r.plan, r.root)
+	if r.release, err = watch.Claim(r.statePath); err != nil {
+		return err
+	}
 	if r.fixups, err = loadFixups(r.fixupsPath()); err != nil {
 		return err
 	}

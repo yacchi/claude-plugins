@@ -117,7 +117,7 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 	executor := strPtr(str(result["executor"]))
 	switch status {
 	case "ok":
-		answer := r.fileSuspicions(pid, str(result["answer"]))
+		answer := r.fileNotes(pid, str(result["answer"]))
 		r.mu.Lock()
 		r.answers[pid] = answer
 		r.mu.Unlock()

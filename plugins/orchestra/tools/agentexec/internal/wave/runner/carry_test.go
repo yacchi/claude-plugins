@@ -92,7 +92,7 @@ func TestSuspicionsOfAnEscalateAreNotItsScope(t *testing.T) {
 	}
 }
 
-func TestSplitSuspicions(t *testing.T) {
+func TestSplitNotes(t *testing.T) {
 	for _, c := range []struct {
 		answer, rest string
 		found        []string
@@ -101,9 +101,11 @@ func TestSplitSuspicions(t *testing.T) {
 		{"IMPLEMENTED\nSuspicions:\n```\n" + suspicion + "\n```\nnot_verified: e2e", "IMPLEMENTED\nnot_verified: e2e", []string{suspicion}},
 		{"IMPLEMENTED\nSuspicions: none", "IMPLEMENTED", nil},
 		{"IMPLEMENTED\n## Suspicions\n* no form, but said", "IMPLEMENTED", []string{"* no form, but said"}},
+		{"IMPLEMENTED\nCarry-over:\n- src/x.go: rename a to b\nMakefile: add the target lint\n\nSuspicions:\n- " + suspicion + "\nnot_verified: e2e",
+			"IMPLEMENTED\nnot_verified: e2e", []string{"- src/x.go: rename a to b", "Makefile: add the target lint", "- " + suspicion}},
 		{"I have suspicions: many", "I have suspicions: many", nil},
 	} {
-		rest, found := splitSuspicions(c.answer)
+		rest, found := splitNotes(c.answer)
 		eq(t, "rest", rest, c.rest)
 		eqJSON(t, "found in "+c.answer, orEmpty(found), orEmpty(c.found))
 	}
