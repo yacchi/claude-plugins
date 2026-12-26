@@ -247,26 +247,6 @@ func overlapsAny(files []string, others [][]string) bool {
 	return false
 }
 
-// Summary counts packages per status (every enum value present, a blocked
-// dependent counted as "blocked"), plus "total" and "runnable".
-func Summary(p *Plan, st Status) map[string]int {
-	counts := map[string]int{}
-	for _, s := range Statuses {
-		counts[s] = 0
-	}
-	blocked := Blocked(p, st)
-	for _, pkg := range p.Packages {
-		s := st.of(pkg.ID)
-		if _, isBlocked := blocked[pkg.ID]; isBlocked && s != "failed" && s != "needs" {
-			s = "blocked"
-		}
-		counts[s]++
-	}
-	counts["total"] = len(p.Packages)
-	counts["runnable"] = len(Select(p, st, 1<<30))
-	return counts
-}
-
 // TopoOrder is a deterministic topological order; ties break by plan order.
 func TopoOrder(p *Plan) []string {
 	index := make(map[string]int, len(p.Packages))

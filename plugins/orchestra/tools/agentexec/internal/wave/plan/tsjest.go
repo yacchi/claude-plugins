@@ -90,11 +90,11 @@ func tsJestUnisolated(text string) bool {
 }
 
 // ownedByPackage reports whether some package's files_owned covers the
-// repo-relative path: an exact match, or an entry ending in "/" that prefixes it.
+// repo-relative path.
 func ownedByPackage(p *Plan, rel string) bool {
 	for _, pkg := range p.Packages {
 		for _, f := range pkg.FilesOwned {
-			if f == rel || (strings.HasSuffix(f, "/") && strings.HasPrefix(rel, f)) {
+			if Owns(f, rel) {
 				return true
 			}
 		}
@@ -103,13 +103,11 @@ func ownedByPackage(p *Plan, rel string) bool {
 }
 
 // touchesDir reports whether some package's files_owned lies under the
-// repo-relative slash dir ("." is the root), or is a directory entry that
-// covers dir.
+// repo-relative slash dir ("." is the root), or covers what is in dir.
 func touchesDir(p *Plan, dir string) bool {
 	for _, pkg := range p.Packages {
 		for _, f := range pkg.FilesOwned {
-			if dir == "." || strings.HasPrefix(f, dir+"/") ||
-				(strings.HasSuffix(f, "/") && strings.HasPrefix(dir+"/", f)) {
+			if dir == "." || strings.HasPrefix(f, dir+"/") || Owns(f, dir+"/_") {
 				return true
 			}
 		}

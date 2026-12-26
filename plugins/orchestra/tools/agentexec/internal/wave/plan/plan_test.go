@@ -275,23 +275,6 @@ func TestCriticalPathIsComputedOncePerPlan(t *testing.T) {
 	}
 }
 
-func TestSummary(t *testing.T) {
-	p := mk(P("A", nil, nil, 0), P("B", []string{"A"}, nil, 0), P("C", []string{"A"}, nil, 0))
-	s := Summary(p, Status{"A": "pending", "B": "integrated"})
-	for _, st := range Statuses {
-		if _, ok := s[st]; !ok {
-			t.Errorf("missing %s", st)
-		}
-	}
-	if s["pending"] != 2 || s["integrated"] != 1 || s["total"] != 3 || s["runnable"] != 1 {
-		t.Fatalf("%v", s)
-	}
-	s = Summary(p, Status{"A": "failed"})
-	if s["failed"] != 1 || s["blocked"] != 2 || s["runnable"] != 0 {
-		t.Fatalf("blocked: %v", s)
-	}
-}
-
 func TestTopoOrder(t *testing.T) {
 	if got := TopoOrder(mk(P("B", nil, nil, 0), P("A", nil, nil, 0))); !reflect.DeepEqual(got, []string{"B", "A"}) {
 		t.Fatalf("ties by plan order: %v", got)

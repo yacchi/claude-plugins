@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 )
@@ -17,7 +18,7 @@ func hasWildcard(segment string) bool { return strings.ContainsAny(segment, "*?[
 // glob matching both understand: relative to the repository root, with
 // slashes, without "." or ".." parts, in the letter case of the files on disk.
 // A "/" at the end (a directory) stays. root is the repository's checkout; with
-// "" only a relative entry can be normalized. An entry that cannot name
+// "" a relative entry keeps its letter case and an absolute one is an error. An entry that cannot name
 // anything in the repository is an error that says which form to use.
 func NormalizeOwned(entry, root string) (string, error) {
 	refuse := func(why string) (string, error) { return "", errf("%q %s%s", entry, why, ownedForm) }
@@ -48,7 +49,7 @@ func NormalizeOwned(entry, root string) (string, error) {
 	}
 	if abs {
 		if root == "" {
-			return refuse("is absolute, and the repository of this run is not known")
+			return refuse("is absolute")
 		}
 		inside := false
 		if segs, inside = below(root, segs, strings.HasPrefix(g, "/")); !inside {
@@ -66,6 +67,127 @@ func NormalizeOwned(entry, root string) (string, error) {
 		out += "/"
 	}
 	return out, nil
+}
+
+// Owns is whether a files_owned entry covers the repo-relative path. "**" as a
+// whole part is any number of directories, "*" and "?" stay inside one part. An
+// entry that names a directory covers everything below it, with or without a "/"
+// at its end.
+func Owns(entry, path string) bool {
+	name := strings.TrimSuffix(entry, "/")
+	if path == name || strings.HasPrefix(path, name+"/") {
+		return true
+	}
+	parts := strings.Split(name, "/")
+	if name != entry {
+		parts = append(parts, "**")
+	}
+	return ownsParts(parts, strings.Split(path, "/"))
+}
+
+func ownsParts(entry, path []string) bool {
+	switch {
+	case len(entry) == 0:
+		return len(path) == 0
+	case entry[0] == "**":
+		// At the end it covers what is below the directory, not the directory.
+		return len(path) > 0 && (len(entry) == 1 || ownsParts(entry[1:], path) || ownsParts(entry, path[1:]))
+	}
+	return len(path) > 0 && ownsPart(entry[0], path[0]) && ownsParts(entry[1:], path[1:])
+}
+
+// ownsPart matches one part of a path; a "[" is just a character, as in the
+// paths that some frameworks use.
+func ownsPart(entry, name string) bool {
+	for i, c := range entry {
+		if c == '*' {
+			rest := entry[i+1:]
+			for at := 0; at <= len(name); at++ {
+				if ownsPart(rest, name[at:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if name == "" {
+			return false
+		}
+		got, size := utf8.DecodeRuneInString(name)
+		if c != '?' && c != got {
+			return false
+		}
+		name = name[size:]
+	}
+	return name == ""
+}
+
+// InRepo fits the plan's files_owned to the checkout at root, as OwnedIn does.
+func (p *Plan) InRepo(root string) {
+	for i := range p.Packages {
+		p.Packages[i].FilesOwned = OwnedIn(p.Packages[i].FilesOwned, root)
+	}
+}
+
+// OwnedIn is entries, already normalized, as the checkout at root spells them,
+// and after each one that leads through a symbolic link the path it leads to
+// inside the repository: whoever writes the one writes the other.
+func OwnedIn(entries []string, root string) []string {
+	var out []string
+	add := func(e string) {
+		if !contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	for _, e := range entries {
+		if own, err := NormalizeOwned(e, root); err == nil {
+			e = own
+		}
+		add(e)
+		if to, ok := linkTarget(e, root); ok {
+			add(to)
+		}
+	}
+	return out
+}
+
+// linkTarget is where entry leads when a literal part of it is a link.
+func linkTarget(entry, root string) (string, bool) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	segs := strings.Split(strings.TrimSuffix(entry, "/"), "/")
+	n := 0 // the parts that exist
+	for n < len(segs) && !hasWildcard(segs[n]) {
+		if _, err := os.Lstat(filepath.Join(real, filepath.Join(segs[:n+1]...))); err != nil {
+			break
+		}
+		n++
+	}
+	if n == 0 {
+		return "", false
+	}
+	at, err := filepath.EvalSymlinks(filepath.Join(real, filepath.Join(segs[:n]...)))
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(real, at)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	var parts []string
+	if rel != "." {
+		parts = strings.Split(filepath.ToSlash(rel), "/")
+	}
+	parts = append(parts, segs[n:]...)
+	if len(parts) == 0 {
+		return "**", true
+	}
+	to := strings.Join(parts, "/")
+	if strings.HasSuffix(entry, "/") {
+		to += "/"
+	}
+	return to, to != entry
 }
 
 // below cuts the absolute path segs down to what follows root. It compares

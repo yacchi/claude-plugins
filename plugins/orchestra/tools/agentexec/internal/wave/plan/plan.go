@@ -1,5 +1,5 @@
 // Package plan loads and lints a wave's plan.json and holds the scheduler's
-// pure functions (Select, TopoOrder, Blocked, Summary). No I/O beyond
+// pure functions (Select, TopoOrder, Blocked). No I/O beyond
 // reading the plan, spec and preamble files; no git, no subprocesses.
 package plan
 
@@ -36,12 +36,6 @@ func runsPlanVerify(command string) bool {
 		}
 	}
 	return false
-}
-
-// Package statuses (shared-schema.md).
-var Statuses = []string{
-	"pending", "implementing", "verifying", "fixing", "ready",
-	"integrated", "needs", "failed", "blocked",
 }
 
 var (
@@ -368,7 +362,13 @@ func load(file string, skeleton bool) (*Plan, error) {
 			if !isList {
 				return nil, errf("%s: files_owned must be a list of paths", id)
 			}
-			pkg.FilesOwned = list
+			for _, e := range list {
+				own, err := NormalizeOwned(e, "")
+				if err != nil {
+					return nil, errf("%s: files_owned: %s", id, err)
+				}
+				pkg.FilesOwned = append(pkg.FilesOwned, own)
+			}
 		}
 		if v, has := entry["prio"]; has {
 			switch n := v.(type) {
