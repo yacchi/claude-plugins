@@ -70,7 +70,11 @@ func widen(store *state.Store, st *state.State, pkg string, globs []string, deta
 					"Or name the jest config in the same --widen, so that this package changes it.", err)
 			}
 		}
-		for _, f := range loadFixups(filepath.Join(filepath.Dir(path), "fixups.json")).packages {
+		fixups, err := loadFixups(filepath.Join(filepath.Dir(path), "fixups.json"))
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range fixups.packages {
 			p.Packages = append(p.Packages, f.pkg)
 		}
 		widenPlan(p, overrides)

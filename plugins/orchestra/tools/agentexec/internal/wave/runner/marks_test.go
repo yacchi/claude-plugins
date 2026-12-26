@@ -81,7 +81,7 @@ func ended(t *testing.T, done chan markRun) markRun {
 	return markRun{}
 }
 
-func mark(t *testing.T, o MarkOptions) {
+func mustMark(t *testing.T, o MarkOptions) {
 	t.Helper()
 	if out, code := Mark(o); code != 0 {
 		t.Fatalf("wave mark: exit %d: %v", code, out["error"])
@@ -131,7 +131,7 @@ func TestHandBackDuringTheLastFullIsPartOfTheRun(t *testing.T) {
 	full, g := waitingCommand(t, w)
 	done := startRun(t, w, ex, nil, func(o *Options) { o.Full, o.FullEvery, o.Merge = full, 3, true })
 	g.wait(t)
-	mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
 	g.release()
 	e := ended(t, done)
 	eq(t, "exit", e.code, 0)
@@ -146,7 +146,7 @@ func TestAFailedPackageKeepsTheRunFromMerging(t *testing.T) {
 		"A": {edit(map[string]string{"a.txt": "a\n"})}, "B": {escalates(nil)},
 	})
 	w.run(ex)
-	mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "failed"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "failed"})
 	rep, code := w.run(newFake(t, nil), func(o *Options) { o.Merge = true })
 	eq(t, "exit", code, 1)
 	eqJSON(t, "needs", rep.Needs, []map[string]any{{"id": "B", "kind": "failed"}})
@@ -194,7 +194,7 @@ func TestReadyPackageWaitsForTheOwnerInFlight(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w, a, c, done := ownerRuns(t, nil, handsOver(map[string]string{"b.txt": "b\n"}))
 			o.State = w.statePath
-			mark(t, o)
+			mustMark(t, o)
 			staysBack(t, w, c)
 			a.release()
 			eq(t, "exit", ended(t, done).code, 0)
@@ -239,7 +239,7 @@ func (w *waveRepo) awaitB(h *fakeHost) {
 	s, _ := h.Session("B", "")
 	b, _ := json.Marshal(map[string]any{"B": map[string]any{"pkg": "B", "terminal": s.Terminal, "worktree": s.Worktree}})
 	writeFile(w.t, filepath.Join(w.waveDir, "herdr-sessions.json"), string(b))
-	mark(w.t, MarkOptions{State: w.statePath, Await: "B"})
+	mustMark(w.t, MarkOptions{State: w.statePath, Await: "B"})
 }
 
 // The next run waits for the answer the session still owes.
@@ -275,7 +275,7 @@ func TestTwoHandedBackOwnersGoOneAfterTheOther(t *testing.T) {
 	w.run(newFake(t, map[string][]round{
 		"A": {handsOver(map[string]string{"a.txt": "a\n"})}, "B": {handsOver(map[string]string{"b.txt": "b\n"})},
 	}))
-	mark(t, MarkOptions{State: w.statePath, Recheck: []string{"A", "B"}})
+	mustMark(t, MarkOptions{State: w.statePath, Recheck: []string{"A", "B"}})
 	_, code := w.run(newFake(t, nil))
 	eq(t, "exit", code, 0)
 	if w.reachedAt("B", "ready") < w.reachedAt("A", "integrated") {
@@ -293,7 +293,7 @@ func TestHandedBackPackageWaitsForItsDependency(t *testing.T) {
 	if err := store.SetStatus("A", "pending", "post-full revert", nil); err != nil {
 		t.Fatal(err)
 	}
-	mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
 	before := len(w.events("status"))
 	_, code := w.run(newFake(t, map[string][]round{"A": {edit(map[string]string{"a.txt": "a again\n"})}}))
 	eq(t, "exit", code, 0)
@@ -317,7 +317,7 @@ func TestAMarkWakesTheScheduler(t *testing.T) {
 	}), nil)
 	a.wait(t)
 	waitUntil(t, func() bool { return w.status("B") == "needs" })
-	mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
 	waitUntil(t, func() bool { return w.status("B") == "integrated" })
 	eq(t, "A", w.status("A"), "implementing")
 	a.release()
@@ -374,7 +374,7 @@ func (w *waveRepo) context(pid string) string {
 
 func widenA(t *testing.T, w *waveRepo) {
 	t.Helper()
-	mark(t, MarkOptions{State: w.statePath, Pkg: "A", Widen: []string{"src/x.py"}, Detail: "also fix src"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "A", Widen: []string{"src/x.py"}, Detail: "also fix src"})
 }
 
 // A dispatch that never reached the worker does not use the news up, and the
@@ -400,7 +400,7 @@ func TestAWideningIsToldOnceByTheDispatchThatArrives(t *testing.T) {
 		t.Errorf("the runner's own words are an instructor's note:\n%s", text)
 	}
 
-	mark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "pending", Detail: "second thoughts"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "pending", Detail: "second thoughts"})
 	w.run(newFake(t, map[string][]round{"A": {escalates(nil)}}))
 	if text := w.context("A"); strings.Contains(text, "you now also own") || !strings.Contains(text, "- src/x.py") {
 		t.Errorf("a later dispatch keeps the path and drops the news:\n%s", text)
@@ -415,7 +415,7 @@ func TestAWideningReachesTheCorrectionOfAVerifiedPackage(t *testing.T) {
 	w.plan(pkgDef{id: "A"})
 	w.run(newFake(t, map[string][]round{"A": {edit(map[string]string{"a.txt": "BAD\n"}, editOpt{answer: "ESCALATE: need a decision", session: "s1"})}}))
 	widenA(t, w)
-	mark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "ready"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "ready"})
 	ex := newFake(t, map[string][]round{"A": {edit(map[string]string{"a.txt": "good\n"})}})
 	_, code := w.run(ex)
 	eq(t, "exit", code, 0)
@@ -478,7 +478,7 @@ func TestAnEscalatedPackageCanBeRechecked(t *testing.T) {
 	w := newWaveRepo(t)
 	w.plan(pkgDef{id: "A"})
 	w.run(newFake(t, map[string][]round{"A": {escalates(map[string]string{"a.txt": "a\n"})}}))
-	mark(t, MarkOptions{State: w.statePath, Recheck: []string{"A"}})
+	mustMark(t, MarkOptions{State: w.statePath, Recheck: []string{"A"}})
 	_, code := w.run(newFake(t, nil))
 	eq(t, "exit", code, 0)
 }
@@ -493,8 +493,8 @@ func TestMaxPackagesLetsAHandedBackPackageGoOn(t *testing.T) {
 	w.run(newFake(t, map[string][]round{
 		"A": {handsOver(map[string]string{"a.txt": "a\n"})}, "B": {handsOver(nil)}, "C": {handsOver(nil)},
 	}))
-	mark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "ready"})
-	mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "pending"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "A", Status: "ready"})
+	mustMark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "pending"})
 	rep, code := w.run(newFake(t, nil), func(o *Options) { o.MaxPackages = ptr(0) })
 	eq(t, "exit", code, 5)
 	eqJSON(t, "integrated", rep.Integrated, []string{"A"})
@@ -528,7 +528,7 @@ func TestAMarkAfterTheLoopIsReported(t *testing.T) {
 	w.verifyMode = "final"
 	w.plan(pkgDef{id: "A"}, pkgDef{id: "B"})
 	h := &shutdownHost{fakeHost: newFakeHost("herdr"), down: func() {
-		mark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
+		mustMark(t, MarkOptions{State: w.statePath, Pkg: "B", Status: "ready"})
 	}}
 	rep, _ := w.runWithHost(newFake(t, map[string][]round{
 		"A": {edit(map[string]string{"a.txt": "a\n"})}, "B": {escalates(map[string]string{"b.txt": "b\n"})},
