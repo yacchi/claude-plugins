@@ -119,6 +119,19 @@ func verifierKey(p *plan.Plan, c plan.SpecCheck) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// issueKey is what the attempts of c count against: verifierKey, and for a check
+// with a command also the repository, without the frozen files and with them.
+func (s *verifyStage) issueKey(c plan.SpecCheck) string {
+	key := verifierKey(s.p, c)
+	if c.Run == "" {
+		return key
+	}
+	// A repository that cannot be read gives "": the attempts count on.
+	base, _ := plan.CodeBase(s.planPath, s.root, s.p)
+	code, _ := plan.CodeHash(s.planPath, s.root, s.p, c)
+	return strings.Join([]string{key, base, code}, "@")
+}
+
 // establishedBy reports whether check id is among the evidence of prop.
 func establishedBy(prop plan.Property, id string) bool {
 	return slices.ContainsFunc(prop.By, func(ev plan.Evidence) bool { return ev.Check == id })
@@ -308,19 +321,27 @@ func (s *verifyStage) verifyChecks() (Step, bool, error) {
 		}
 	}
 
-	var ready []plan.SpecCheck
+	// again are the checks whose spec passed and stands, on other code. They run
+	// once every other verifier is through: each of those edits frozen files, which
+	// are part of that code, so an earlier run would only be repeated.
+	var ready, again []plan.SpecCheck
 	var waiting, stuck []string
 	for _, c := range pending {
 		if src, ok := s.p.RunsFrom(c); ok && !Verified(s.planPath, s.root, s.p, src, recs) {
 			waiting = append(waiting, fmt.Sprintf("%s: waits for the runs of %s", c.ID, src.ID))
 			continue
 		}
-		if n := s.attempts(c); n >= MaxVerifyAttempts {
+		codeOnly := specVerified(s.planPath, s.root, s.p, c, recs)
+		if n := s.attempts(c, codeOnly); n >= MaxVerifyAttempts {
 			problems := s.fixes(c, recs)
 			for i, line := range problems {
 				problems[i] = strings.TrimPrefix(line, c.ID+": ")
 			}
 			stuck = append(stuck, fmt.Sprintf("%s: %s after %d attempts", c.ID, strings.Join(problems, "; "), n))
+			continue
+		}
+		if codeOnly {
+			again = append(again, c)
 			continue
 		}
 		ready = append(ready, c)
@@ -341,12 +362,16 @@ func (s *verifyStage) verifyChecks() (Step, bool, error) {
 			writers = append(writers, *rec.Writer)
 		}
 	}
+	rerun := len(ready) == 0 && running == 0
+	if rerun {
+		ready = again
+	}
 	for _, c := range ready {
 		if s.limit > 0 && running >= s.limit {
 			break
 		}
 		w := s.writer(c, s.fixes(c, recs))
-		s.setVerifier(c.ID, VerifierRecord{Hash: verifierKey(s.p, c), Attempts: s.attempts(c) + 1,
+		s.setVerifier(c.ID, VerifierRecord{Hash: s.issueKey(c), Attempts: s.attempts(c, rerun) + 1,
 			InFlight: true, IssuedAt: s.now.Unix(), Writer: &w})
 		writers = append(writers, w)
 		running++
@@ -404,20 +429,35 @@ func (s *verifyStage) setVerifier(id string, rec VerifierRecord) {
 	s.st.Verifiers[id] = rec
 }
 
-// attempts is how many verifiers were issued for c as the plan has it now.
-func (s *verifyStage) attempts(c plan.SpecCheck) int {
-	if rec, ok := s.st.Verifiers[c.ID]; ok && rec.Hash == verifierKey(s.p, c) {
-		return rec.Attempts
+// attempts is how many verifiers were issued for c as the plan and the
+// repository have it now. The frozen files count only when codeOnly is true, the
+// spec of c passed on other code: then another check's verifier moved them.
+// While c itself fails, its own edits and theirs must not start the count again.
+func (s *verifyStage) attempts(c plan.SpecCheck, codeOnly bool) int {
+	rec, ok := s.st.Verifiers[c.ID]
+	if !ok {
+		return 0
 	}
-	return 0
+	issued, now := strings.Split(rec.Hash, "@"), strings.Split(s.issueKey(c), "@")
+	if !codeOnly && len(issued) == 3 && len(now) == 3 {
+		issued, now = issued[:2], now[:2]
+	}
+	if !slices.Equal(issued, now) {
+		return 0
+	}
+	return rec.Attempts
 }
 
 // fixes are the problems the next verifier of c must repair: the findings that
 // sent the check back, else what its last run left, else what the previous
 // verifier was given. A check that is new or changed in the plan has none.
 func (s *verifyStage) fixes(c plan.SpecCheck, recs map[string]VerifyRecord) []string {
+	if specVerified(s.planPath, s.root, s.p, c, recs) {
+		return []string{c.ID + ": passed, but the repository or another check's frozen files changed since; " +
+			"run plan verify again, and edit a frozen file only if it fails"}
+	}
 	rec, ok := s.st.Verifiers[c.ID]
-	if !ok || rec.Hash != verifierKey(s.p, c) {
+	if key, _, _ := strings.Cut(rec.Hash, "@"); !ok || key != verifierKey(s.p, c) {
 		return nil
 	}
 	if rec.Attempts == 0 && rec.Writer != nil {
@@ -541,8 +581,7 @@ func (s *verifyStage) review() (step Step, ok, again bool, err error) {
 		return s.stuck([]string{fmt.Sprintf("freeze review: no readable verdict at %s after %d attempts", file, rec.Attempts)}), true, false, nil
 	}
 	if *verdict.Pass && len(verdict.MissingProperties) == 0 {
-		_, err := plan.WriteFreeze(s.planPath, s.root, s.p)
-		return Step{}, false, false, err
+		return s.freeze(hash)
 	}
 	reasons := verdict.reasons()
 	if rec.Attempts >= maxFreezeReviews {
@@ -562,6 +601,28 @@ func (s *verifyStage) review() (step Step, ok, again bool, err error) {
 	note := "The freeze review rejected the plan; each reason says why. Revise the skeleton at " + s.abs +
 		" in place for them. Do not run agent-exec plan review again."
 	return nextSkeleton(s.abs, s.st, reasons, note), true, false, nil
+}
+
+// freeze writes the manifest of the reviewed hash. The manifest is read from the
+// files at that moment, so an edit since the checks were looked at would be
+// frozen without a pass: then it is taken back and again asks for another look.
+func (s *verifyStage) freeze(hash string) (step Step, ok, again bool, err error) {
+	f, err := plan.WriteFreeze(s.planPath, s.root, s.p)
+	if err != nil {
+		return Step{}, false, false, err
+	}
+	recs, err := loadVerifyLocked(s.planPath)
+	if err != nil {
+		return Step{}, false, false, err
+	}
+	stands := f.Hash == hash
+	for id, code := range f.Code {
+		stands = stands && recs[id].Code == code
+	}
+	if stands {
+		return Step{}, false, false, nil
+	}
+	return Step{}, false, true, os.Remove(plan.FreezePath(s.planPath))
 }
 
 // issueReview issues the freeze review of hash. The old verdict goes first, so
@@ -633,7 +694,7 @@ func (s *verifyStage) verifyAgain(back map[string][]string) error {
 	for _, c := range s.checks {
 		if fixes, ok := back[c.ID]; ok {
 			w := s.writer(c, fixes)
-			s.setVerifier(c.ID, VerifierRecord{Hash: verifierKey(s.p, c), Writer: &w})
+			s.setVerifier(c.ID, VerifierRecord{Hash: s.issueKey(c), Writer: &w})
 		}
 	}
 	return removeFreezeVerdict(FreezeReviewPath(s.abs))

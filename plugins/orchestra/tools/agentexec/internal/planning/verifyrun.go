@@ -2,6 +2,7 @@ package planning
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -42,10 +43,12 @@ func VerifyPath(planPath string) string {
 }
 
 // VerifyRecord is what the last run of one spec check left: the hash of the
-// check it ran against, its status, its results, the install commands it
-// needed and the digest of the runs file in force after the run.
+// check it ran against, the digest of the code its command ran on ("" when it
+// runs none), its status, its results, the install commands it needed and the
+// digest of the runs file in force after the run.
 type VerifyRecord struct {
 	Hash    string          `json:"hash"`
+	Code    string          `json:"code,omitempty"`
 	Status  string          `json:"status"`
 	Results []formal.Result `json:"results"`
 	Install []string        `json:"install"`
@@ -182,13 +185,23 @@ func adoptRuns(planPath, repoRoot, tree string, c plan.SpecCheck) error {
 }
 
 // Verified reports whether check c needs no run: it owes nothing, or its record
-// passed against the current hash and, for a check with runs, against the runs
-// file in force. A record of an older hash or of an edited runs file is not
-// reused.
+// passed against the current hash, the code its command runs as it is now and,
+// for a check with runs, the runs file in force. A record of anything older is
+// not reused.
 func Verified(planPath, repoRoot string, p *plan.Plan, c plan.SpecCheck, recs map[string]VerifyRecord) bool {
 	if len(plan.Wants(p, c)) == 0 {
 		return true
 	}
+	if !specVerified(planPath, repoRoot, p, c, recs) {
+		return false
+	}
+	code, err := plan.CodeHash(planPath, repoRoot, p, c)
+	return err == nil && recs[c.ID].Code == code
+}
+
+// specVerified is Verified without the code: check c passed on its spec as it
+// is now, but perhaps on another state of the repository.
+func specVerified(planPath, repoRoot string, p *plan.Plan, c plan.SpecCheck, recs map[string]VerifyRecord) bool {
 	rec, ok := recs[c.ID]
 	if !ok || rec.Status != verifyPass {
 		return false
@@ -274,8 +287,6 @@ func RunVerify(cfg *config.Resolved, planPath string, o VerifyOptions) (VerifyRe
 		}
 	}
 	rep.Status = verifyStatus(rep.Checks)
-
-	removeScratchTrees(planPath, root, p)
 	return rep, nil
 }
 
@@ -301,31 +312,6 @@ func verifyStatus(checks []VerifyCheck) string {
 	return verifyPass
 }
 
-// removeScratchTrees deletes the scratch trees of the checks that owe something,
-// once every check of the plan is verified: a tree is kept while its check can
-// still be re-run from it.
-func removeScratchTrees(planPath, root string, p *plan.Plan) {
-	recs, err := loadVerifyLocked(planPath)
-	if err != nil {
-		return
-	}
-	owing := false
-	for _, c := range p.SpecChecks {
-		if !Verified(planPath, root, p, c, recs) {
-			return
-		}
-		owing = owing || len(plan.Wants(p, c)) > 0
-	}
-	if !owing {
-		return
-	}
-	for _, c := range p.SpecChecks {
-		if len(plan.Wants(p, c)) > 0 {
-			removeReviewTree(root, verifyTask(planPath, c.ID))
-		}
-	}
-}
-
 // verifyChosen is the set of checks to run: those named, or all of them. A
 // name the plan lacks is refused before anything runs.
 func verifyChosen(p *plan.Plan, ids []string) (map[string]bool, error) {
@@ -345,9 +331,10 @@ func verifyChosen(p *plan.Plan, ids []string) (map[string]bool, error) {
 	return chosen, nil
 }
 
-// verifyOrder is the chosen checks in plan order, except that the check that
-// makes the runs of a chosen check goes first: the replay reads what the model
-// wrote, so the model must run before the replay.
+// verifyOrder is the chosen checks in plan order, except that the checks that
+// make runs go first, each after the maker of what it reads itself. A replay
+// reads what the model wrote, and any command runs on a repository that holds
+// the runs: a pass from before they were made would not count.
 func verifyOrder(p *plan.Plan, chosen map[string]bool) []plan.SpecCheck {
 	var out []plan.SpecCheck
 	placed := map[string]bool{}
@@ -362,24 +349,54 @@ func verifyOrder(p *plan.Plan, chosen map[string]bool) []plan.SpecCheck {
 		}
 		out = append(out, c)
 	}
-	for _, c := range p.SpecChecks {
-		if chosen[c.ID] {
-			place(c)
+	for _, makers := range []bool{true, false} {
+		for _, c := range p.SpecChecks {
+			if chosen[c.ID] && (c.Runs != nil) == makers {
+				place(c)
+			}
 		}
 	}
 	return out
 }
 
-// verifyTask names the scratch tree of check id: it is reused between runs, so
-// its build caches stay warm, and it is keyed by the plan's absolute path so two
-// plans never share one.
-func verifyTask(planPath, id string) string {
+// verifyTaskStem starts the scratch tree names of planPath's checks. It is keyed
+// by the plan's absolute path, so two plans never share one.
+func verifyTaskStem(planPath string) string {
 	abs, err := filepath.Abs(planPath)
 	if err != nil {
 		abs = planPath
 	}
 	sum := sha256.Sum256([]byte(abs))
-	return "plan-verify-" + hex.EncodeToString(sum[:])[:8] + "-" + id
+	return "plan-verify-" + hex.EncodeToString(sum[:])[:8] + "-"
+}
+
+// verifyRunLen is the length of the part of a scratch tree's name that differs
+// for each run.
+const verifyRunLen = 8
+
+// verifyTask names a new scratch tree of check id. The name is new each time, so
+// that nothing a killed run left (a tree, its branch, its directory) can be
+// taken for this run's tree or stand in its way.
+func verifyTask(planPath, id string) string {
+	b := make([]byte, verifyRunLen/2)
+	_, _ = rand.Read(b) // never fails
+	return verifyTaskStem(planPath) + hex.EncodeToString(b) + "-" + id
+}
+
+// removeLeftScratch deletes the scratch trees that killed runs of check id left,
+// in any session. The caller holds the check's lock, so none is in use. One that
+// cannot be deleted only costs space.
+func removeLeftScratch(planPath, root, id string) {
+	trees, err := isolate.List(root, "")
+	if err != nil {
+		return
+	}
+	for _, e := range trees {
+		rest, ok := strings.CutPrefix(e.Task, verifyTaskStem(planPath))
+		if ok && len(rest) > verifyRunLen && rest[verifyRunLen:] == "-"+id {
+			_, _ = isolate.Remove(root, e.Task, true, string(e.Session))
+		}
+	}
 }
 
 // verifyCheck runs check c, which owes something, and records the outcome. It
@@ -403,7 +420,15 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 		return VerifyCheck{ID: c.ID, Status: verifyFail, Results: []formal.Result{}}, []string{msg}, nil, nil
 	}
 
+	if Verified(planPath, root, p, c, recs) {
+		return VerifyCheck{ID: c.ID, Status: verifyPass, Results: recs[c.ID].Results}, nil, nil, nil
+	}
+
+	// Each run gets a tree of its own. What an earlier run left there, ignored
+	// build output included, cannot be shown to match the repository of now.
+	removeLeftScratch(planPath, root, c.ID)
 	task := verifyTask(planPath, c.ID)
+	defer func() { _, _ = isolate.Remove(root, task, true, "") }()
 	created, err := isolate.Create(root, task, isolate.CreateOptions{
 		Backend:    isolate.BackendGit,
 		Carry:      true,
@@ -412,15 +437,12 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 	if err != nil {
 		return VerifyCheck{}, nil, nil, err
 	}
-	if (created.Status != "created" && created.Status != "exists") || created.Path == "" {
+	if created.Status != "created" || created.Path == "" {
 		return VerifyCheck{}, nil, nil, fmt.Errorf("scratch tree for %s: %s", c.ID, created.Reason)
 	}
 	tree := created.Path
 
-	hash, err := plan.CheckHash(planPath, root, p, c)
-	if err == nil {
-		err = plan.Materialize(planPath, root, c, tree)
-	}
+	hash, code, err := fillScratch(planPath, root, p, c, tree)
 	if err != nil {
 		return saveFailedFiles(planPath, c.ID, err)
 	}
@@ -429,10 +451,10 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 		return saveFailedFiles(planPath, c.ID, err)
 	}
 
-	old, sameHash := recs[c.ID]
-	sameHash = sameHash && old.Hash == hash
+	old, same := recs[c.ID]
+	same = same && old.Hash == hash && old.Code == code
 	var passed []formal.Result
-	if sameHash {
+	if same {
 		passed = old.Results
 		if c.Runs != nil && old.Runs != runsBefore {
 			passed = withoutObligation(passed, "runs")
@@ -441,8 +463,8 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 	results, err := verify.Spec(tree, p, c, passed)
 	var missing *formal.Missing
 	if errors.As(err, &missing) {
-		rec := VerifyRecord{Hash: hash, Status: verifyToolMissing, Results: []formal.Result{}, Install: []string{}}
-		if sameHash {
+		rec := VerifyRecord{Hash: hash, Code: code, Status: verifyToolMissing, Results: []formal.Result{}, Install: []string{}}
+		if same {
 			rec.Results = passingResults(old.Results)
 			rec.Runs = old.Runs
 		}
@@ -475,11 +497,42 @@ func verifyCheck(cfg *config.Resolved, planPath, root string, p *plan.Plan, c pl
 			break
 		}
 	}
-	rec := VerifyRecord{Hash: hash, Status: status, Results: results, Install: []string{}, Runs: runs}
+	rec := VerifyRecord{Hash: hash, Code: code, Status: status, Results: results, Install: []string{}, Runs: runs}
 	if err := saveVerifyRecord(planPath, c.ID, rec); err != nil {
 		return VerifyCheck{}, nil, nil, err
 	}
 	return VerifyCheck{ID: c.ID, Status: status, Results: results}, verifyProblems(c.ID, results), nil, nil
+}
+
+// fillAttempts bounds how often fillScratch starts over because something was
+// edited while it copied.
+const fillAttempts = 3
+
+// fillScratch makes tree hold what check c is judged on and returns the hash of
+// the check and the digest of its code. Both are read again after the copy: a
+// record must name the state that the check ran on, not one from just before an
+// edit.
+func fillScratch(planPath, root string, p *plan.Plan, c plan.SpecCheck, tree string) (hash, code string, err error) {
+	for attempt := 0; attempt < fillAttempts; attempt++ {
+		before, err := plan.CheckHash(planPath, root, p, c)
+		if err != nil {
+			return "", "", err
+		}
+		copied, err := plan.MaterializeCode(planPath, root, p, c, tree)
+		if err != nil {
+			return "", "", err
+		}
+		if hash, err = plan.CheckHash(planPath, root, p, c); err != nil {
+			return "", "", err
+		}
+		if code, err = plan.CodeHash(planPath, root, p, c); err != nil {
+			return "", "", err
+		}
+		if hash == before && code == copied {
+			return hash, code, nil
+		}
+	}
+	return "", "", fmt.Errorf("the repository or the frozen files kept changing while the scratch tree was made; run agent-exec plan verify --check %s again once nothing edits them", c.ID)
 }
 
 // saveFailedFiles records check id as failed because its frozen files could not

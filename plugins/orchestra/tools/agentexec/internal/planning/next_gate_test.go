@@ -14,6 +14,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 )
 
@@ -127,7 +128,16 @@ func nextRecordPass(t *testing.T, planPath string, p *plan.Plan, c plan.SpecChec
 	if err != nil {
 		t.Fatal(err)
 	}
-	recs := map[string]VerifyRecord{c.ID: {Hash: h, Status: verifyPass, Results: []formal.Result{}, Install: []string{}}}
+	// The plans of these tests name no repository: it is the working directory's.
+	root, ok := gitx.RepoRoot("")
+	if !ok {
+		t.Fatal("the test does not run in a git repository")
+	}
+	code, err := plan.CodeHash(planPath, root, p, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := map[string]VerifyRecord{c.ID: {Hash: h, Code: code, Status: verifyPass, Results: []formal.Result{}, Install: []string{}}}
 	if err := fsutil.AtomicWriteJSON(VerifyPath(planPath), verifyFile{Version: 1, Checks: recs}, 0o644); err != nil {
 		t.Fatal(err)
 	}

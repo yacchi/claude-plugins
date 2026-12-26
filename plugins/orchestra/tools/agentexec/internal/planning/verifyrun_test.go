@@ -67,15 +67,20 @@ func vrunReset(t *testing.T) {
 	vrunFake.checks = 0
 }
 
-// vrunStubRemove replaces the removal of scratch trees with a record of the tasks
-// it was asked to remove.
-func vrunStubRemove(t *testing.T) *[]string {
+// vrunNoScratch fails when a scratch tree or its branch is left in repo.
+func vrunNoScratch(t *testing.T, repo string) {
 	t.Helper()
-	old := removeReviewTree
-	t.Cleanup(func() { removeReviewTree = old })
-	removed := &[]string{}
-	removeReviewTree = func(root, task string) { *removed = append(*removed, task) }
-	return removed
+	out, err := exec.Command("git", "-C", repo, "for-each-ref", "--format=%(refname)", "refs/heads").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trees, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := string(out) + string(trees); strings.Contains(text, "plan-verify-") {
+		t.Errorf("a scratch tree is left:\n%s", text)
+	}
 }
 
 // vrunGit runs git in dir with neutral identity values and fails the test on error.
@@ -184,7 +189,6 @@ func vrunVerify(t *testing.T, planPath, repo string, checks ...string) VerifyRep
 
 func TestVrunPassIsReusedOnlyForTheCurrentHash(t *testing.T) {
 	vrunReset(t)
-	removed := vrunStubRemove(t)
 	repo := vrunRepo(t)
 	notes := filepath.Join(repo, "notes.txt")
 	vrunWrite(t, notes, "mine\n")
@@ -198,9 +202,7 @@ func TestVrunPassIsReusedOnlyForTheCurrentHash(t *testing.T) {
 	if n := vrunCount(t, log); n != 1 {
 		t.Fatalf("first run ran the command %d times, want 1", n)
 	}
-	if len(*removed) != 1 || (*removed)[0] != verifyTask(planPath, "c") {
-		t.Errorf("scratch trees removed: %v", *removed)
-	}
+	vrunNoScratch(t, repo)
 
 	rep = vrunVerify(t, planPath, repo)
 	if rep.Status != verifyPass || vrunCount(t, log) != 1 {
@@ -219,7 +221,6 @@ func TestVrunPassIsReusedOnlyForTheCurrentHash(t *testing.T) {
 
 func TestVrunNothingOwedLeavesNoRecordAndNoProblem(t *testing.T) {
 	vrunReset(t)
-	vrunStubRemove(t)
 	repo := vrunRepo(t)
 	log := filepath.Join(t.TempDir(), "runs.log")
 	planPath := vrunPlan(t, []any{vrunProp("tests", "c")}, []any{vrunCmdCheck("c", vrunRunCmd(log), "spec/a.txt")})
@@ -253,7 +254,6 @@ func TestVrunUnknownCheckIsRefusedBeforeAnythingRuns(t *testing.T) {
 
 func TestVrunReplayWaitsForTheModelRuns(t *testing.T) {
 	vrunReset(t)
-	vrunStubRemove(t)
 	repo := vrunRepo(t)
 	log := filepath.Join(t.TempDir(), "replay.log")
 	vrunFake.gen = []byte("{\"variant\":\"reference\"}\n")
@@ -296,7 +296,6 @@ func TestVrunReplayWaitsForTheModelRuns(t *testing.T) {
 
 func TestVrunEditedRunsFileIsNotVerified(t *testing.T) {
 	vrunReset(t)
-	vrunStubRemove(t)
 	repo := vrunRepo(t)
 	vrunFake.gen = []byte("{\"variant\":\"reference\"}\n")
 	gen := map[string]any{"id": "gen", "tool": "vrun-fake", "claims": vrunClaim, "files": []string{"spec/a.txt"},
@@ -328,7 +327,6 @@ func TestVrunEditedRunsFileIsNotVerified(t *testing.T) {
 
 func TestVrunGeneratedRunsEqualToCheckoutWriteNoOverlay(t *testing.T) {
 	vrunReset(t)
-	vrunStubRemove(t)
 	repo := vrunRepo(t)
 	runs := "{\"variant\":\"reference\"}\n"
 	vrunWrite(t, filepath.Join(repo, "spec", "runs.jsonl"), runs)
@@ -350,7 +348,6 @@ func TestVrunGeneratedRunsEqualToCheckoutWriteNoOverlay(t *testing.T) {
 
 func TestVrunToolMissingNamesTheInstallAndRecordsIt(t *testing.T) {
 	vrunReset(t)
-	vrunStubRemove(t)
 	repo := vrunRepo(t)
 	vrunFake.missing = true
 	gen := map[string]any{"id": "c", "tool": "vrun-fake", "claims": vrunClaim, "files": []string{"spec/a.txt"}}

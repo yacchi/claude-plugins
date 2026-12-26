@@ -132,6 +132,9 @@ func (e *vstageEnv) record(id, status string, rec VerifyRecord) {
 	if rec.Hash, err = plan.CheckHash(e.planPath, e.repo, p, c); err != nil {
 		e.t.Fatal(err)
 	}
+	if rec.Code, err = plan.CodeHash(e.planPath, e.repo, p, c); err != nil {
+		e.t.Fatal(err)
+	}
 	if rec.Runs, err = runsDigest(e.planPath, e.repo, c); err != nil {
 		e.t.Fatal(err)
 	}
@@ -253,7 +256,12 @@ func TestVstageRunsToTheFreeze(t *testing.T) {
 		t.Errorf("after an edit: writers %q, done %v", got, e.st.Done)
 	}
 	e.pass("judge")
-	e.want("review", "@verify:judge")
+	// replay runs on a repository that holds the new spec/b.txt too.
+	if got := vstageIDs(e.want("verify", "@verify:judge")); got != "@verify:replay" {
+		t.Errorf("after the edited check passed: writers %q", got)
+	}
+	e.pass("replay")
+	e.want("review", "@verify:replay")
 	if _, err := os.Stat(FreezeReviewPath(e.planPath)); !os.IsNotExist(err) {
 		t.Errorf("the verdict of the earlier review is still there: %v", err)
 	}

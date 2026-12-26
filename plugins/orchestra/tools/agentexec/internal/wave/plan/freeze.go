@@ -27,11 +27,14 @@ type FrozenFile struct {
 // Freeze is the manifest that `plan next` writes once the freeze review has
 // passed. It records the plan's hash, the entries the checks cover and the
 // digest of every frozen file, so that a later change to any of them is named.
+// Code holds, per check that runs a command, the CodeHash it was verified on.
 type Freeze struct {
 	Version int          `json:"version"`
 	Hash    string       `json:"hash"`
 	Entries []string     `json:"entries"`
 	Files   []FrozenFile `json:"files"`
+
+	Code map[string]string `json:"code,omitempty"`
 }
 
 // errAbsent reports that a repository-relative path exists on neither side.
@@ -174,11 +177,16 @@ func collect(base, entry string, rels map[string]bool) (bool, error) {
 // overlay's copy when there is one, else the checkout's. It returns errAbsent
 // when neither side has it.
 func currentFile(planPath, repoRoot, file string) (string, error) {
+	return currentFileIn([]string{FrozenDir(planPath), repoRoot}, file)
+}
+
+// currentFileIn is currentFile over any bases, the earlier one winning.
+func currentFileIn(bases []string, file string) (string, error) {
 	rel, err := cleanRel(file)
 	if err != nil {
 		return "", err
 	}
-	for _, base := range []string{FrozenDir(planPath), repoRoot} {
+	for _, base := range bases {
 		abs, info, err := under(base, rel)
 		if err != nil {
 			return "", err
@@ -353,16 +361,8 @@ func copyFrozen(planPath, repoRoot, tree, rel string) error {
 // under c's entries is deleted, except inside dot directories. Every path is
 // checked before anything is deleted or written, so a refusal changes nothing.
 func Materialize(planPath, repoRoot string, c SpecCheck, tree string) error {
-	ti, err := os.Stat(tree)
-	if err != nil {
+	if err := refuseCheckout(tree, repoRoot); err != nil {
 		return err
-	}
-	ri, err := os.Stat(repoRoot)
-	if err != nil {
-		return err
-	}
-	if os.SameFile(ti, ri) {
-		return fmt.Errorf("tree %s is the repository checkout itself", tree)
 	}
 	files, err := FrozenFiles(planPath, repoRoot, c)
 	if err != nil {
@@ -532,6 +532,10 @@ func WriteFreeze(planPath, repoRoot string, p *Plan) (Freeze, error) {
 	if err != nil {
 		return Freeze{}, err
 	}
+	code, err := checkCode(planPath, repoRoot, p)
+	if err != nil {
+		return Freeze{}, err
+	}
 	entries := []string{}
 	seenEntry := map[string]bool{}
 	files := map[string]string{}
@@ -560,7 +564,7 @@ func WriteFreeze(planPath, repoRoot string, p *Plan) (Freeze, error) {
 		list = append(list, FrozenFile{Path: file, SHA256: sum})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
-	f := Freeze{Version: 1, Hash: hash, Entries: entries, Files: list}
+	f := Freeze{Version: 1, Hash: hash, Entries: entries, Files: list, Code: code}
 	if err := fsutil.AtomicWriteJSON(FreezePath(planPath), f, 0o644); err != nil {
 		return Freeze{}, err
 	}
@@ -587,7 +591,8 @@ func LoadFreeze(planPath string) (*Freeze, error) {
 
 // FreezeProblem says why a wave may not start on the spec, or "" when it may.
 // It names the first file that changed since the manifest was written, or the
-// plan file itself when only a property or requirement text changed.
+// plan file itself when only a property or requirement text changed. When the
+// spec is unchanged but the code that a check runs is not, it names the check.
 func FreezeProblem(planPath, repoRoot string, p *Plan) string {
 	hasFiles := false
 	for _, c := range p.SpecChecks {
@@ -619,7 +624,7 @@ func FreezeProblem(planPath, repoRoot string, p *Plan) string {
 	}
 	hash, herr := PlanHash(planPath, repoRoot, p)
 	if herr == nil && hash == f.Hash {
-		return ""
+		return codeProblem(planPath, repoRoot, p, f)
 	}
 	for _, c := range p.SpecChecks {
 		ff, err := FrozenFiles(planPath, repoRoot, c)
@@ -633,6 +638,20 @@ func FreezeProblem(planPath, repoRoot string, p *Plan) string {
 		}
 	}
 	return changed(planPath)
+}
+
+// codeProblem is the part of FreezeProblem about the code the checks run.
+func codeProblem(planPath, repoRoot string, p *Plan, f *Freeze) string {
+	code, err := checkCode(planPath, repoRoot, p)
+	if err != nil {
+		return fmt.Sprintf("the code that the spec checks run cannot be read (%v): repair the repository, then run agent-exec plan next until it answers done", err)
+	}
+	for _, c := range p.SpecChecks {
+		if code[c.ID] != f.Code[c.ID] {
+			return fmt.Sprintf("the code that spec check %s runs changed since it was verified: run agent-exec plan next until it answers done", c.ID)
+		}
+	}
+	return ""
 }
 
 // Touched returns, in input order, the files that equal an entry of f or lie
