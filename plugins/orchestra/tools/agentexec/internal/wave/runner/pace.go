@@ -163,7 +163,10 @@ func (r *runner) noteIntegrated(n int) {
 	if r.usageEvery <= 0 || before/r.usageEvery == r.integratedTotal/r.usageEvery {
 		return
 	}
-	st := r.store.Snapshot()
+	st, ok := r.load()
+	if !ok {
+		return
+	}
 	var integrated, inFlight, pending int
 	for _, pkg := range r.plan.Packages {
 		ps := st.Packages[pkg.ID]

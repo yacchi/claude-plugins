@@ -90,13 +90,11 @@ func (r *runner) dispatchFrozenCorrection(pid string, touched []string, baseline
 	if err := os.WriteFile(correction, []byte(b.String()), 0o644); err != nil {
 		panic(runnerError{"OSError", err.Error()})
 	}
-	prev := r.store.Snapshot().Packages[pid]
-	attempts := 0
-	hasSession := false
-	if prev != nil {
-		attempts, hasSession = prev.Attempts, truthy(prev.Session)
+	prev := r.pkgState(pid)
+	attempts, hasSession := prev.Attempts, truthy(prev.Session)
+	if !r.move(pid, "fixing", "frozen files changed", func(p *state.Package) { p.Attempts = attempts + 1 }) {
+		return false
 	}
-	_ = r.store.SetStatus(pid, "fixing", "frozen files changed", func(p *state.Package) { p.Attempts = attempts + 1 })
 	var token string
 	var result map[string]any
 	if hasSession {

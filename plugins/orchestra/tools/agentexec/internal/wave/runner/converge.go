@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -38,16 +40,21 @@ type fixupPkg struct {
 
 func (r *runner) fixupsPath() string { return filepath.Join(r.stateDir, "fixups.json") }
 
-func loadFixups(path string) fixupFile {
+// loadFixups reads fixups.json; a file that is there but cannot be read is an
+// error, because its packages would drop out of the run without a word.
+func loadFixups(path string) (fixupFile, error) {
 	f := fixupFile{rounds: 0, next: 1}
-	data, err := os.ReadFile(path)
+	data, err := fsutil.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
 	if err != nil {
-		return f
+		return f, err
 	}
 	doc, err := fsutil.DecodeJSON(data)
 	obj, ok := doc.(map[string]any)
 	if err != nil || !ok {
-		return f
+		return f, fmt.Errorf("%s holds the run's fix-up packages and is damaged; repair it, or start over with a new state directory", path)
 	}
 	if n, ok := objGet(obj, "rounds").(int64); ok && n >= 0 {
 		f.rounds = int(n)
@@ -79,7 +86,7 @@ func loadFixups(path string) fixupFile {
 		}
 		f.packages = append(f.packages, fixupPkg{pkg: pkg, raw: po})
 	}
-	return f
+	return f, nil
 }
 
 func (r *runner) saveFixups() {
@@ -93,7 +100,10 @@ func (r *runner) saveFixups() {
 		"packages": pkgs,
 	})
 	if err == nil {
-		_ = writeFileAtomic(r.fixupsPath(), append(b, '\n'))
+		err = writeFileAtomic(r.fixupsPath(), append(b, '\n'))
+	}
+	if err != nil {
+		r.fail(err)
 	}
 }
 
@@ -381,7 +391,7 @@ func (r *runner) makeFixups(failures []failure, round int) []string {
 	r.fixups.rounds = round
 	r.saveFixups()
 	for _, fid := range created {
-		_ = r.store.SetStatus(fid, "pending", fmt.Sprintf("convergence round %d", round), nil)
+		r.put(fid, "pending", fmt.Sprintf("convergence round %d", round), nil)
 	}
 	return created
 }
@@ -441,35 +451,22 @@ func (r *runner) pickUpHandedBack() bool {
 	return r.stopped() || !maps.Equal(before, r.statusView())
 }
 
-// statusView is every package's stored status, read from the store now.
+// statusView is every package's stored status, read from the store now; empty
+// when the state cannot be read, which ends the run.
 func (r *runner) statusView() plan.Status {
 	view := plan.Status{}
-	for id, ps := range r.store.Snapshot().Packages {
+	st, _ := r.load()
+	for id, ps := range st.Packages {
 		view[id] = ps.Status
 	}
 	return view
 }
 
-// hasHandedBack is whether schedule() would pick up a package now: one to
-// verify (or integrate), one awaiting its interactive session, or a
-// pending one whose dependencies are integrated. Packages in needs are not.
+// hasHandedBack is whether schedule() would pick up a package now, or
+// integrate one that is ready. Packages in needs are not.
 func (r *runner) hasHandedBack() bool {
-	st := r.store.Snapshot()
-	view := r.statusView()
-	r.applyOverrides()
-	for _, pkg := range r.plan.Packages {
-		ps := st.Packages[pkg.ID]
-		if ps == nil {
-			continue
-		}
-		if ps.Status == "verifying" || ps.Status == "ready" {
-			return true
-		}
-		if ps.Status == "implementing" && ps.Detail == "await-orca" && r.hostSession(pkg.ID) != nil {
-			return true
-		}
-	}
-	return len(plan.Select(r.plan, view, unboundedWidth)) > 0
+	l, ok := r.lookAt(nil)
+	return ok && (l.ready || len(plan.Select(r.plan, l.view, unboundedWidth)) > 0)
 }
 
 // --- spec checks ------------------------------------------------------------------------

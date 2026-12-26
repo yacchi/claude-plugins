@@ -110,10 +110,15 @@ type Deps struct {
 	Sleep func(seconds float64)
 	// Stderr receives progress lines (max-in-flight, plan warnings, ui).
 	Stderr io.Writer
+
+	// resting is told when the scheduler begins to wait for its jobs, and gets
+	// nil when it goes on (tests).
+	resting func(*rest)
 }
 
 // Report is the end-of-run report. A Status of "error" (with Kind "plan",
-// "environment" or "uncommitted") means the loop never started.
+// "environment" or "uncommitted") means the loop never started, or that the
+// wave's state could no longer be read or written and the run gave up.
 type Report struct {
 	Status         string
 	Reason         *string
@@ -278,11 +283,20 @@ func Run(ctx context.Context, o Options, d Deps) (Report, int) {
 	rep := r.report()
 	if r.opts.Merge && rep.Status == "done" && len(rep.Needs) == 0 && len(rep.Pending) == 0 && len(rep.Blocked) == 0 {
 		r.collectIntegrated()
-		m := r.mergeIntegration()
-		r.landAssembly(&m)
-		// a merge or land that failed adds a need, so the report is built again
-		rep = r.report()
-		rep.Merge = &m
+		// A mark can hand a package back at any moment: look right before each step.
+		if r.allIntegrated() {
+			m := r.mergeIntegration()
+			if r.allIntegrated() {
+				r.landAssembly(&m)
+			} else {
+				r.emit("land", "", map[string]any{"status": "skipped", "reason": "a package was handed back during the merge"})
+			}
+			// a merge or land that failed adds a need, so the report is built again
+			rep = r.report()
+			rep.Merge = &m
+		} else {
+			rep = r.report()
+		}
 	}
 	sw.finish(rep)
 	if rep.Status == "done" {
@@ -333,7 +347,10 @@ func (r *runner) mergeIntegration() isolate.MergeResult {
 // back with `wave mark ready` was never collected, and a read such as `cmp`
 // stamps activity. A fresh writer lease still keeps its tree.
 func (r *runner) collectIntegrated() {
-	st := r.store.Snapshot()
+	st, ok := r.load()
+	if !ok {
+		return
+	}
 	for _, pkg := range r.plan.Packages {
 		ps := st.Packages[pkg.ID]
 		if ps == nil || ps.Status != "integrated" {

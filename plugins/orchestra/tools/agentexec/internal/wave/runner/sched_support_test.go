@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/verify"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
@@ -49,8 +49,8 @@ const (
 // schedExec is the scheduler's Executor: it records every start and finish and
 // ends a package when the test says so.
 type schedExec struct {
-	t         *testing.T
-	statePath string
+	t               *testing.T
+	statePath, repo string
 	// auto decides how long a package runs and how it ends; nil: end does.
 	auto func(pid string) (time.Duration, string)
 	// stopAt requests a stop right after that many events; 0: never.
@@ -64,7 +64,15 @@ type schedExec struct {
 	running map[string]chan string
 	sees    map[string][]string
 	touches map[string][]string // the shared files a package's work changes
+	byHand  map[string]bool     // handed back with its work, not verified yet
+	rest    *rest               // the scheduler waits; nil: it works
 	events  []schedEvent
+}
+
+func (x *schedExec) setRest(r *rest) {
+	x.mu.Lock()
+	x.rest = r
+	x.mu.Unlock()
 }
 
 func (x *schedExec) SetStartLock(l sync.Locker) { x.lock = l }
@@ -101,16 +109,10 @@ func (x *schedExec) Dispatch(token, cls string, exhausted []string, noResume boo
 	// The package's own tree, not the integration tree: a package that is
 	// handed back starts in the tree it already has.
 	path := createTree(x.t, s)
-	out, _ := gitRun(path, "ls-tree", "-r", "--name-only", "HEAD")
-	sees := []string{}
-	for _, l := range splitLines(out) {
-		if id, ok := strings.CutSuffix(l, "/mark.txt"); ok {
-			sees = append(sees, id)
-		}
-	}
-	slices.Sort(sees)
+	sees := workIn(path)
 	end := make(chan string, 1)
 	x.mu.Lock()
+	delete(x.byHand, pid)
 	x.running[pid], x.sees[pid] = end, sees
 	x.add(schedEvent{Ev: "start", Pkg: pid, Sees: sees})
 	x.mu.Unlock()
@@ -128,15 +130,7 @@ func (x *schedExec) Dispatch(token, cls string, exhausted []string, noResume boo
 		"isolation": map[string]any{"isolate": true, "path": path, "workdir": path}}
 	switch how {
 	case endOK:
-		x.mu.Lock()
-		touches := slices.Clone(x.touches[pid])
-		x.mu.Unlock()
-		for _, f := range append([]string{pid + "/mark.txt"}, touches...) {
-			full := filepath.Join(path, f)
-			old, _ := os.ReadFile(full)
-			_ = os.MkdirAll(filepath.Dir(full), 0o755)
-			_ = os.WriteFile(full, append(old, []byte(pid+"\n")...), 0o644)
-		}
+		x.write(pid, path)
 	case endFailed:
 		res["answer"] = "ESCALATE: cannot do it"
 	}
@@ -145,6 +139,83 @@ func (x *schedExec) Dispatch(token, cls string, exhausted []string, noResume boo
 	x.add(schedEvent{Ev: "finish", Pkg: pid, OK: how != endFailed})
 	x.mu.Unlock()
 	return res
+}
+
+// workIn is the packages whose work is in the commit a tree starts from.
+func workIn(tree string) []string {
+	out, _ := gitRun(tree, "ls-tree", "-r", "--name-only", "HEAD")
+	sees := []string{}
+	for _, l := range splitLines(out) {
+		if id, ok := strings.CutSuffix(l, "/mark.txt"); ok {
+			sees = append(sees, id)
+		}
+	}
+	slices.Sort(sees)
+	return sees
+}
+
+// write is pid's work: its own file and every shared one.
+func (x *schedExec) write(pid, tree string) {
+	x.mu.Lock()
+	touches := slices.Clone(x.touches[pid])
+	x.mu.Unlock()
+	for _, f := range append([]string{pid + "/mark.txt"}, touches...) {
+		full := filepath.Join(tree, f)
+		old, _ := os.ReadFile(full)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		_ = os.WriteFile(full, append(old, []byte(pid+"\n")...), 0o644)
+	}
+}
+
+// check is the runner's self-verify (gated mode). A package that was handed
+// back runs only here, so its start and its end are the test's; any other
+// passes at once.
+func (x *schedExec) check(args []string) (string, int) {
+	pid := ""
+	for i, a := range args {
+		if a == "--task" {
+			pid = strings.TrimPrefix(args[i+1], "pkg-")
+		}
+	}
+	x.mu.Lock()
+	byHand := x.byHand[pid]
+	delete(x.byHand, pid)
+	x.mu.Unlock()
+	if !byHand {
+		return `{"status":"pass","files":1,"checks":[]}`, 0
+	}
+	tree, _, _ := isolate.ResolveWorktree(x.repo, "pkg-"+pid, "")
+	end := make(chan string, 1)
+	x.mu.Lock()
+	x.running[pid], x.sees[pid] = end, workIn(tree)
+	x.mu.Unlock()
+	switch <-end {
+	case endOK:
+		x.write(pid, tree)
+	case endEmpty:
+		_, _ = gitRun(tree, "reset", "-q", "--hard", "HEAD")
+		_, _ = gitRun(tree, "clean", "-fdq")
+	case endFailed:
+		return `{"status":"error"}`, 3
+	}
+	return `{"status":"pass","files":1,"checks":[]}`, 0
+}
+
+// handBack is an instructor who does pid's work in its tree and marks it ready.
+func (x *schedExec) handBack(pid string) {
+	x.t.Helper()
+	st, err := (&state.Store{Path: x.statePath}).Load()
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	tree := createTree(x.t, spec{Workdir: *st.Integration.Path, Task: "pkg-" + pid})
+	writeFile(x.t, filepath.Join(tree, pid, "byhand.txt"), "by hand\n")
+	x.mu.Lock()
+	x.byHand[pid] = true
+	x.mu.Unlock()
+	if out, code := Mark(MarkOptions{State: x.statePath, Pkg: pid, Status: "ready"}); code != 0 {
+		x.t.Fatalf("wave mark --status ready: exit %d: %v", code, out["error"])
+	}
 }
 
 // end lets a running package end; false when it does not run.
@@ -182,25 +253,11 @@ func (x *schedExec) widen(pid, other string) {
 
 // atRest says whether the scheduler has looked at everything that happened so
 // far and now waits for a running package to end. The stored status of a
-// package says less: it changes before the scheduler looks. So this reads the
-// goroutines: runWaves blocks on its channel, and every worker that is left
-// belongs to a package that runs.
+// package says less: it changes before the scheduler looks.
 func (x *schedExec) atRest() bool {
 	x.mu.Lock()
-	jobs := len(x.running)
-	x.mu.Unlock()
-	buf := make([]byte, 1<<20)
-	buf = buf[:runtime.Stack(buf, true)]
-	waits, workers := false, 0
-	for _, g := range strings.Split(string(buf), "\n\n") {
-		head, frames, _ := strings.Cut(g, "\n")
-		top, _, _ := strings.Cut(frames, "\n")
-		waits = waits || strings.Contains(head, "[chan receive") && strings.Contains(top, ".(*runner).runWaves(")
-		if strings.Contains(frames, ".(*pool).submit.func1(") {
-			workers++
-		}
-	}
-	return waits && workers == jobs
+	defer x.mu.Unlock()
+	return x.rest != nil && x.rest.jobs == len(x.running) && x.rest.quiet()
 }
 
 // schedRepo writes p as a plan into a fresh repository. An overlapping pair
@@ -210,7 +267,7 @@ func schedRepo(t *testing.T, p schedPlan) (*waveRepo, *schedExec) {
 	t.Helper()
 	w := newWaveRepo(t)
 	w.verifyMode = "final"
-	x := &schedExec{t: t, statePath: w.statePath, tokens: map[string]spec{}, running: map[string]chan string{},
+	x := &schedExec{t: t, statePath: w.statePath, repo: w.repo, byHand: map[string]bool{}, tokens: map[string]spec{}, running: map[string]chan string{},
 		sees: map[string][]string{}, touches: map[string][]string{}}
 	owned := map[string][]string{}
 	for _, id := range p.IDs {
@@ -243,8 +300,8 @@ func startRunner(t *testing.T, w *waveRepo, x *schedExec, width int) chan schedE
 	done := make(chan schedEnd, 1)
 	bin := agentExecBinOrSkip(t)
 	go func() {
-		d := Deps{Executor: x, AgentExec: []string{bin}, Stderr: w}
-		rep, code := Run(context.Background(), w.opts(func(o *Options) { o.MaxInFlight = width }), d)
+		d := Deps{Executor: x, AgentExec: []string{bin}, Stderr: w, Check: x.check, resting: x.setRest}
+		rep, code := Run(context.Background(), w.opts(func(o *Options) { o.MaxInFlight, o.Gate = width, "true" }), d)
 		done <- schedEnd{rep, code}
 	}()
 	return done

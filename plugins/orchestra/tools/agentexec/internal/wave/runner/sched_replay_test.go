@@ -11,8 +11,9 @@ import (
 )
 
 // seenAs maps a package's stored status to the model's. Any other status means
-// that the runner is still busy with it.
-var seenAs = map[string]string{"integrated": "integrated", "needs": "failed", "pending": "pending"}
+// that the runner is still busy with it. A package that was handed back with
+// its work waits as verifying.
+var seenAs = map[string]string{"integrated": "integrated", "needs": "failed", "pending": "pending", "verifying": "pending"}
 
 // replayDiff is the first step the real runner did not take as the model did.
 type replayDiff struct {
@@ -30,6 +31,10 @@ type replayDiff struct {
 func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 	p := r.Steps[0].State.plan()
 	w, x := schedRepo(t, p)
+	// Only the gated mode lets the test decide how long a verification takes.
+	if slices.ContainsFunc(r.Steps, func(s modelStep) bool { return s.Action == "replayHandBack" }) {
+		w.verifyMode = "gated"
+	}
 	done := startRunner(t, w, x, p.Width)
 	var over *schedEnd
 
@@ -113,6 +118,8 @@ func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 			}
 		case "replayWiden":
 			x.widen(s.Picks["p"], s.Picks["q"])
+		case "replayHandBack":
+			x.handBack(s.Picks["p"])
 		case "replayResume":
 			over = nil
 			done = startRunner(t, w, x, p.Width)
@@ -152,6 +159,10 @@ func TestSchedulerReplay(t *testing.T) {
 		for id, wrong := range map[string]string{
 			"ignoreDependency": "starts a package before its dependency",
 			"widenLate":        "starts a widened package beside the owner of its new path",
+			"handBackAtOnce":   "verifies a package that was handed back beside the owner of its paths",
+			"handBackStale":    "verifies a package that was handed back in its old tree",
+			"forgetRunning":    "integrates a package that was widened while it ran as if nothing had been asked",
+			"sleepOnMark":      "leaves a package that was handed back waiting for a job to end",
 		} {
 			t.Run(id, func(t *testing.T) {
 				if replayModelRun(t, loadModelRuns(t, id)[0], 5*time.Second) == nil {

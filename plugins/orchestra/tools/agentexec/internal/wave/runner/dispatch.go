@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +38,7 @@ func (r *runner) refresh(pid, head string) (bool, string) {
 		return true, ""
 	}
 	if _, err := gitRun(r.intPath, "merge-base", "--is-ancestor", head, baseline); err == nil {
+		r.setRefresh(pid, refreshState{})
 		return true, "" // the tree already sits on top of the integration HEAD
 	}
 	if r.host != nil && r.host.Name() == "herdr" {
@@ -75,6 +75,9 @@ func (r *runner) refresh(pid, head string) (bool, string) {
 	case "ok", "conflicted-resolved":
 	default:
 		return true, ""
+	}
+	if tree := res.Path; tree != "" {
+		_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Tree = &tree })
 	}
 	var changed []string
 	if out, err := gitRun(r.intPath, "diff", "--name-only", res.OldBaseline+".."+head); err == nil {
@@ -113,10 +116,12 @@ func (r *runner) correctionPath(pid string) string {
 	return filepath.Join(r.stateDir, "corrections", pid+".md")
 }
 
-func (r *runner) writeContext(pid, refreshNote string) (string, error) {
-	pkg := r.pkg(pid)
+// writeContext writes the package's context file: everything it owns, and
+// news, the widenings its session has not been told of. dispatch calls it for
+// every dispatch, whatever phase it belongs to.
+func (r *runner) writeContext(pid, refreshNote, news string) (string, error) {
 	tree := "the isolated worktree you are started in (your cwd)"
-	if p := r.store.Snapshot().Packages[pid]; p != nil && p.Tree != nil && *p.Tree != "" {
+	if p := r.pkgState(pid); p.Tree != nil && *p.Tree != "" {
 		tree = *p.Tree
 	}
 	lines := []string{
@@ -127,11 +132,7 @@ func (r *runner) writeContext(pid, refreshNote string) (string, error) {
 		"",
 		"You own only these paths (files_owned); change nothing else:",
 	}
-	// A path merged after the package was chosen may belong to one in flight.
-	r.mu.Lock()
-	later := r.widened[pid]
-	r.mu.Unlock()
-	owned := slices.DeleteFunc(slices.Clone(pkg.FilesOwned), func(f string) bool { return containsStr(later, f) })
+	owned := r.owned(pid)
 	if len(owned) == 0 {
 		owned = []string{"(none listed)"}
 	}
@@ -170,11 +171,8 @@ func (r *runner) writeContext(pid, refreshNote string) (string, error) {
 	if refreshNote != "" {
 		lines = append(lines, "", refreshNote)
 	}
-	r.mu.Lock()
-	widen := r.widenNotes[pid]
-	r.mu.Unlock()
-	if widen != "" {
-		lines = append(lines, "", widen)
+	if news != "" {
+		lines = append(lines, "", news)
 	}
 	path := r.contextPath(pid)
 	return path, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
@@ -230,6 +228,18 @@ func (r *runner) postFullSent(pid string) {
 func (r *runner) dispatch(pid string, promptFiles []string, noResume bool, kind string, attempt int) (string, map[string]any) {
 	r.emit("dispatch-start", pid, map[string]any{"attempt": attempt, "cls": r.pkg(pid).Cls, "kind": kind})
 	started := time.Now()
+	r.mu.Lock()
+	note := r.notes[pid]
+	r.mu.Unlock()
+	untold, news := r.widenNews(pid)
+	context, err := r.writeContext(pid, note, news)
+	if err != nil {
+		panic(runnerError{"OSError", err.Error()})
+	}
+	if len(untold) > 0 && !containsStr(promptFiles, context) {
+		// A correction to a session that keeps the old contract in its head.
+		promptFiles = append([]string{context}, promptFiles...)
+	}
 	end := map[string]any{"status": "error", "executor": nil}
 	defer func() {
 		end["seconds"] = math.Round(time.Since(started).Seconds()*1000) / 1000
@@ -257,10 +267,13 @@ func (r *runner) dispatch(pid string, promptFiles []string, noResume bool, kind 
 	} else {
 		token, result = r.dispatchOnce(pid, promptFiles, noResume)
 		if result["status"] == "delegate" && r.host != nil {
-			result = r.hostStart(pid, token, result, promptFiles, keepTree)
+			result = r.hostStart(pid, token, result, promptFiles, keepTree, news)
 		}
 	}
 	end["status"], end["executor"] = result["status"], result["executor"]
+	if len(untold) > 0 && reachedAgent(result) {
+		r.toldOf(pid, untold)
+	}
 	return token, result
 }
 
@@ -460,7 +473,7 @@ func capitalize(s string) string {
 // hostStart runs a `delegate` package in a new host session instead of
 // handing it to the instructor; the result is dispatch-shaped. keepTree is
 // a retired session's tree, which the new session continues in.
-func (r *runner) hostStart(pid, token string, delegated map[string]any, promptFiles []string, keepTree string) map[string]any {
+func (r *runner) hostStart(pid, token string, delegated map[string]any, promptFiles []string, keepTree, news string) map[string]any {
 	// No orchestra tree may hold the task id into Start: a `cli` dispatch
 	// makes none for this route, but an attempt that routed to a CLI
 	// executor first (and came back unavailable) did. Drop it (it holds
@@ -491,7 +504,7 @@ func (r *runner) hostStart(pid, token string, delegated map[string]any, promptFi
 		r.mu.Lock()
 		note := r.notes[pid]
 		r.mu.Unlock()
-		_, _ = r.writeContext(pid, note) // WORKING TREE = the host's tree
+		_, _ = r.writeContext(pid, note, news) // WORKING TREE = the host's tree
 	}
 	return r.hostPrompt(pid, s, promptFiles, token)
 }

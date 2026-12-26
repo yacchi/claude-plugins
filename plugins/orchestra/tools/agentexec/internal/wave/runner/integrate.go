@@ -114,11 +114,15 @@ func (r *runner) commitFor(task, since string) *string {
 // "refused" is per task like "conflicted": an oversized package becomes a
 // need, the rest integrate.
 func (r *runner) integrateReady() int {
-	st := r.store.Snapshot()
+	st, ok := r.load()
+	if !ok {
+		return 0
+	}
 	var ready []string
 	for _, pkg := range r.plan.Packages {
 		if p := st.Packages[pkg.ID]; p != nil && p.Status == "ready" {
 			ready = append(ready, pkg.ID)
+			r.setJobStatus(pkg.ID, "ready")
 		}
 	}
 	if len(ready) == 0 {
@@ -179,14 +183,19 @@ func (r *runner) integrateReady() int {
 				r.integrateNeed(pid, "integrate reported applied, but no `orchestra integrate` commit landed")
 				continue
 			}
-			_ = r.store.SetStatus(pid, "integrated", note, func(p *state.Package) { p.Commit = commit })
 			integrated++
-			r.hostClose(pid)
+			if r.move(pid, "integrated", note, func(p *state.Package) { p.Commit = commit }) {
+				r.hostClose(pid)
+			} else {
+				// Handed back meanwhile: it starts again on top of this commit.
+				_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Commit = commit })
+			}
 		case "commit-failed":
 			r.integrateNeed(pid, entry.Reason)
 		case "empty":
-			_ = r.store.SetStatus(pid, "integrated", "changed nothing", nil)
-			r.hostClose(pid)
+			if r.move(pid, "integrated", "changed nothing", nil) {
+				r.hostClose(pid)
+			}
 		case "conflicted":
 			files := []any{}
 			for _, c := range entry.Conflicts {
@@ -516,7 +525,7 @@ func (r *runner) postFullRevert(pid, excerpt string) bool {
 		r.need(pid, "post-integration", excerpt)
 		return false
 	}
-	_ = r.store.SetStatus(pid, "pending", postFullDetail, func(p *state.Package) { p.Commit = nil })
+	r.put(pid, "pending", postFullDetail, func(p *state.Package) { p.Commit = nil })
 	return true
 }
 

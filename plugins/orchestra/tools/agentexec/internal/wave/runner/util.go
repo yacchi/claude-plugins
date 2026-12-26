@@ -67,10 +67,20 @@ func (r *runner) notify(kind string, payload map[string]any) {
 	}()
 }
 
-// need records a need ("" pid: wave-level) and notifies.
+// need records a need ("" pid: wave-level) and notifies. A package that a
+// `wave mark` moved since its job last wrote needs nobody: the mark already
+// said how it goes on.
 func (r *runner) need(pid, kind, detail string) {
-	if err := r.store.AddNeed(pid, kind, detail); err != nil {
+	ok, err := r.store.MoveToNeed(pid, r.jobStatus(pid), kind, detail)
+	if err != nil {
 		fmt.Fprintf(r.stderr, "agent-exec: wave: could not record need %s for %s: %v\n", kind, pid, err)
+		r.fail(err)
+	} else if !ok {
+		r.emit("mark-kept", pid, map[string]any{"instead_of": "needs", "kind": kind, "detail": firstLine(detail)})
+		return
+	}
+	if pid != "" {
+		r.setJobStatus(pid, "needs")
 	}
 	r.notify("need", map[string]any{
 		"event":  "need",

@@ -1,46 +1,54 @@
 package runner
 
 import (
-	"encoding/json"
-	"maps"
-	"sort"
+	"slices"
 	"strings"
-	"time"
 
-	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/approvals"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
-	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
+// loop runs the plan until nothing is left that this run could do: a package a
+// `wave mark` hands back during the last checks is picked up too, never left
+// behind by a run that answers done.
 func (r *runner) loop() {
 	// However the run ends, a hold it recorded is over.
 	defer r.endHold()
-	if r.verifyMode == "final" {
-		r.runWaves()
-		r.converge()
-		return
-	}
 	for {
 		r.runWaves()
-		r.mu.Lock()
-		pending := r.integratedSinceFull
-		r.mu.Unlock()
-		if r.opts.Full == "" || pending == 0 {
-			break
+		switch {
+		case r.verifyMode == "final":
+			r.converge()
+		case r.fullOwed():
+			// A red --full that sent packages back re-enters the loop.
+			r.fullAtTip()
+			if !r.stopped() {
+				continue
+			}
 		}
-		// A final red --full that sent packages back re-enters the loop.
-		fullLock.Lock()
-		trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
-		reset := r.full()
-		r.intLock.Unlock()
-		fullLock.Unlock()
-		if len(reset) == 0 || r.stopped() {
-			break
+		if r.verifyMode != "final" {
+			r.gatedSpecChecks()
+		}
+		if r.stopped() || r.isUnavailable() || !r.hasHandedBack() {
+			return
 		}
 	}
-	r.gatedSpecChecks()
+}
+
+// fullOwed is whether something was integrated since the last --full.
+func (r *runner) fullOwed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.opts.Full != "" && r.integratedSinceFull > 0
+}
+
+func (r *runner) fullAtTip() {
+	fullLock.Lock()
+	defer fullLock.Unlock()
+	trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
+	defer r.intLock.Unlock()
+	r.full()
 }
 
 type job struct{ pid, phase, note string }
@@ -80,7 +88,8 @@ func (p *pool) submit(r *runner, j job) int {
 }
 
 // schedule submits every job that can start now. It returns whether
-// anything was picked and whether the run is stopping.
+// anything was picked and whether the run is stopping. A package that was
+// handed back with its work is chosen by the same rules as one that starts.
 func (r *runner) schedule(p *pool, running map[int]string) (progressed, halted bool) {
 	if r.stopped() {
 		return false, true
@@ -91,107 +100,88 @@ func (r *runner) schedule(p *pool, running map[int]string) (progressed, halted b
 	if n, ok := r.host.(host.Network); ok && r.host != nil {
 		n.NetworkTick()
 	}
-	st := r.store.Snapshot()
-	r.applyOverrides()
-	busy := map[string]bool{}
-	for _, pid := range running {
-		busy[pid] = true
-	}
-	view := plan.Status{}
-	for id, ps := range st.Packages {
-		view[id] = ps.Status
-	}
-	// A submitted package may not have left `pending` yet in its goroutine.
-	for pid := range busy {
-		if s, ok := view[pid]; !ok || s == "pending" {
-			view[pid] = "implementing"
-		}
-	}
-	status := func(pid string) *state.Package { return st.Packages[pid] }
-	var carried, awaiting []string
-	for _, pkg := range r.plan.Packages {
-		ps := status(pkg.ID)
-		if ps == nil || busy[pkg.ID] {
-			continue
-		}
-		if ps.Status == "verifying" || ps.Status == "ready" {
-			carried = append(carried, pkg.ID)
-		}
-		if ps.Status == "implementing" && ps.Detail == "await-orca" && r.hostSession(pkg.ID) != nil {
-			awaiting = append(awaiting, pkg.ID)
-		}
+	l, ok := r.lookAt(running)
+	if !ok {
+		return false, true
 	}
 	limit := r.maxInFlight
 	if limit < 1 {
 		limit = unboundedWidth
 	}
-	selected := plan.Select(r.plan, view, limit)
-	if len(selected) == 0 {
+	selected := plan.Select(r.plan, l.view, limit)
+	starts := func() int { return len(selected) - len(l.handedBack(selected)) }
+	if starts() == 0 {
 		r.endHold() // nothing left to hold
 	}
-	if len(selected) == 0 && len(carried) == 0 && len(awaiting) == 0 {
-		return false, false
+	if len(selected) == 0 {
+		return l.ready, false
 	}
 	reason := r.stopCheck()
-	if reason == "" && len(selected) > 0 {
+	if reason == "" && starts() > 0 {
 		reason = r.budgetCheck()
 	}
 	if reason != "" {
 		r.stop(reason)
-		halted = true
-		selected = nil
-		if len(carried) == 0 {
-			return false, true
-		}
-	} else if r.opts.MaxPackages != nil {
+		return false, true
+	}
+	if starts() > 0 && r.holdStarts() {
+		// What is only verified may go on, also where a held start went first.
+		selected = plan.Select(r.plan, l.withoutStarts(), limit)
+	}
+	if r.stopped() {
+		return false, true
+	}
+	if r.opts.MaxPackages != nil {
 		r.mu.Lock()
 		left := max(*r.opts.MaxPackages-r.started, 0)
 		r.mu.Unlock()
-		if len(selected) > left {
-			selected = selected[:left]
-		}
+		selected = slices.DeleteFunc(selected, func(pid string) bool {
+			if l.phase[pid] != phaseImplement {
+				return false
+			}
+			left--
+			return left < 0
+		})
 	}
-	if len(selected) > 0 && r.holdStarts() {
-		selected = nil
-	}
-	var verify []string
-	for _, pid := range carried {
-		if status(pid).Status == "verifying" {
-			verify = append(verify, pid)
-		}
-	}
-	if len(verify) == 0 && len(awaiting) == 0 && len(selected) == 0 {
-		return len(carried) > 0, halted
+	if len(selected) == 0 {
+		return l.ready, false
 	}
 
 	r.mu.Lock()
 	r.waves++
 	r.mu.Unlock()
-	_ = r.store.SetWave(st.Wave + 1)
-	r.event("wave-start", "", strings.Join(append(append(append([]string{}, carried...), awaiting...), selected...), ","))
+	_ = r.store.SetWave(l.wave + 1)
+	r.event("wave-start", "", strings.Join(selected, ","))
 	var jobs []job
-	for _, pid := range verify {
-		jobs = append(jobs, job{pid, "verify", ""})
-	}
-	for _, pid := range awaiting {
-		jobs = append(jobs, job{pid, "await", ""})
-	}
 	trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
 	head := r.intHead()
 	for _, pid := range selected {
-		if ok, note := r.refresh(pid, head); ok {
-			r.noteWidening(pid)
-			jobs = append(jobs, job{pid, "implement", note})
+		phase := l.phase[pid]
+		r.beginJob(pid, l.status[pid])
+		// The session of an awaited package still works in its tree, which is
+		// moved when it has answered (runPackage).
+		note := ""
+		if phase != phaseAwait {
+			if ok, note = r.refresh(pid, head); !ok {
+				r.looked.status[pid] = "needs"
+				continue
+			}
+			if phase == phaseVerify {
+				r.refreshedWork(pid, note != "")
+			}
 		}
+		if phase == phaseImplement {
+			r.mu.Lock()
+			r.started++
+			r.mu.Unlock()
+		}
+		jobs = append(jobs, job{pid, phase, note})
 	}
 	r.intLock.Unlock()
-	r.mu.Lock()
-	r.started += len(selected)
-	r.mu.Unlock()
 	for _, j := range jobs {
 		running[p.submit(r, j)] = j.pid
 	}
-	return true, halted
+	return true, false
 }
 
 // afterJobs integrates every ready package; in gated mode it runs --full
@@ -221,25 +211,21 @@ func (r *runner) afterJobs() {
 
 // runWaves is the rolling scheduler: start every job that may start (up to
 // an integer max_in_flight); each finished job is integrated at once and
-// frees its slot. While memory pressure holds new starts, it looks again
-// every memoryRecheck.
+// frees its slot. A `wave mark`, a widening and a stop make it look again
+// without waiting for a job, and while memory pressure holds new starts it
+// looks again every memoryRecheck.
 func (r *runner) runWaves() {
 	running := map[int]string{}
 	p := newPool(r.maxInFlight)
 	halted := false
+	r.afterJobs() // what an earlier runner left ready
 	for {
 		progressed, stopNow := r.schedule(p, running)
 		halted = halted || stopNow
 		if len(running) > 0 {
-			var id int
-			if r.holding {
-				select {
-				case id = <-p.done:
-				case <-time.After(memoryRecheck):
-					continue
-				}
-			} else {
-				id = <-p.done
+			id, ended := r.wait(p, running)
+			if !ended {
+				continue
 			}
 			delete(running, id)
 			for drained := false; !drained; {
@@ -261,100 +247,11 @@ func (r *runner) runWaves() {
 		}
 		r.afterJobs()
 		if r.holding && !halted && !r.stopped() {
-			r.sleep(memoryRecheck.Seconds())
+			r.pause()
 			continue
 		}
 		if halted || r.stopped() || !progressed {
 			break
 		}
 	}
-}
-
-// --- report ------------------------------------------------------------------------
-
-func (r *runner) report() Report {
-	st := r.store.Snapshot()
-	view := plan.Status{}
-	for id, ps := range st.Packages {
-		view[id] = ps.Status
-	}
-	blocked := plan.Blocked(r.plan, view)
-	withStatus := func(status string) []string {
-		var out []string
-		for _, pkg := range r.plan.Packages {
-			if ps := st.Packages[pkg.ID]; ps != nil && ps.Status == status {
-				out = append(out, pkg.ID)
-			}
-		}
-		return out
-	}
-	threshold := r.checksConfig().flakyThreshold
-	flaky := map[string]int{}
-	for _, ev := range state.ReadEvents(r.statePath, -1) {
-		if kind, _ := ev["event"]; kind != "flaky" {
-			continue
-		}
-		detail := ev["detail"]
-		var d struct {
-			Files []any `json:"files"`
-		}
-		_ = json.Unmarshal([]byte(str(detail)), &d)
-		for _, f := range d.Files {
-			flaky[valText(f)]++
-		}
-	}
-	approvalsN := 0
-	if items, err := approvals.PendingIn(r.statePath, r.configOrDefaults()); err == nil {
-		approvalsN = len(items)
-	}
-	r.mu.Lock()
-	rep := Report{Reason: r.stopReason, Waves: r.waves}
-	r.mu.Unlock()
-	rep.Status = "done"
-	if rep.Reason != nil {
-		rep.Status = "stopped"
-	}
-	rep.Approvals, rep.State = approvalsN, r.statePath
-	rep.Integrated = withStatus("integrated")
-	for _, n := range st.Needs {
-		rep.Needs = append(rep.Needs, NeedRef{ID: n.ID, Kind: n.Kind})
-	}
-	for _, pkg := range r.plan.Packages {
-		ps := st.Packages[pkg.ID]
-		if ps == nil {
-			continue
-		}
-		for _, d := range ps.NetworkDenials {
-			m := asMap(d)
-			if m == nil {
-				continue
-			}
-			o := maps.Clone(m)
-			o["id"] = pkg.ID
-			rep.NetworkDenials = append(rep.NetworkDenials, o)
-		}
-	}
-	for _, pid := range withStatus("pending") {
-		if _, isBlocked := blocked[pid]; isBlocked {
-			rep.Blocked = append(rep.Blocked, pid)
-		} else {
-			rep.Pending = append(rep.Pending, pid)
-		}
-	}
-	files := make([]string, 0, len(flaky))
-	for f, n := range flaky {
-		if n >= threshold {
-			files = append(files, f)
-		}
-	}
-	sort.Slice(files, func(i, j int) bool {
-		if flaky[files[i]] != flaky[files[j]] {
-			return flaky[files[i]] > flaky[files[j]]
-		}
-		return files[i] < files[j]
-	})
-	for _, f := range files {
-		rep.FlakyTests = append(rep.FlakyTests, FlakyTest{File: f, Count: flaky[f]})
-	}
-	return rep
 }

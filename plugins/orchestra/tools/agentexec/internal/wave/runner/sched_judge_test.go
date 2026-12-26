@@ -183,7 +183,7 @@ func modelEvents(r modelRun) (plan schedPlan, events []schedEvent) {
 				return plan, events
 			}
 			plan = s.State.plan()
-		case "replayResume":
+		case "replayHandBack", "replayResume":
 			return plan, events
 		}
 		for _, id := range plan.IDs {
@@ -248,6 +248,19 @@ var judgeSpoil = map[string]func(p schedPlan, ev []schedEvent) ([]schedEvent, st
 	},
 }
 
+// judgeOwn is a record that every spoil finds an occasion in, whatever runs the
+// model generated: B needs A's work, C shares files with A, D runs beside them.
+func judgeOwn() (schedPlan, []schedEvent) {
+	p := schedPlan{IDs: []string{"A", "B", "C", "D"}, Deps: map[string][]string{"B": {"A"}}, Overlaps: [][2]string{{"C", "A"}}}
+	return p, []schedEvent{
+		{Ev: "start", Pkg: "A", Sees: []string{}},
+		{Ev: "start", Pkg: "D", Sees: []string{}},
+		{Ev: "finish", Pkg: "A", OK: true},
+		{Ev: "start", Pkg: "B", Sees: []string{"A"}},
+		{Ev: "start", Pkg: "C", Sees: []string{"A"}},
+	}
+}
+
 // judgeSpoiled counts how many spoiled model runs the judge rejects by the
 // right rule.
 func judgeSpoiled(t *testing.T, j *judge, variant string) (tried, rejected int, example any) {
@@ -255,23 +268,30 @@ func judgeSpoiled(t *testing.T, j *judge, variant string) (tried, rejected int, 
 	if spoil == nil {
 		t.Fatalf("unknown variant %q", variant)
 	}
-	for _, r := range loadModelRuns(t, "reference") {
-		p, ev := modelEvents(r)
+	try := func(id string, p schedPlan, ev []schedEvent) {
 		bad, rule := spoil(p, slices.Clone(ev))
 		if rule == "" {
-			continue
+			return
 		}
 		if variant == "oneTooMany" {
 			p.Width = 1
 		}
 		tried++
-		c := judgeInput(r.ID, p, bad)
+		c := judgeInput(id, p, bad)
 		if v := j.check(t, c); !v.OK && v.Rule == rule {
 			rejected++
 			example = map[string]any{"case": c, "verdict": v}
 		} else {
-			t.Logf("%s spoiled by %s: the judge says %+v, want %s: %+v", r.ID, variant, v, rule, bad)
+			t.Logf("%s spoiled by %s: the judge says %+v, want %s: %+v", id, variant, v, rule, bad)
 		}
+	}
+	p, ev := judgeOwn()
+	if try("own", p, ev); tried != 1 {
+		t.Fatalf("%s finds no occasion in the record made for it", variant)
+	}
+	for _, r := range loadModelRuns(t, "reference") {
+		p, ev := modelEvents(r)
+		try(r.ID, p, ev)
 	}
 	return tried, rejected, example
 }
