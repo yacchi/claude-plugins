@@ -32,7 +32,7 @@ Rounds are the pipeline's real cost, and most slow runs are slow because rounds 
 
 - **Correctness is decided by machines, judgement by the reviewer (v0.103.0).** Reviews repeated until quiet cost rounds and still miss siblings, while a proof, a model check, a property-based test or a static check is exhaustive or systematic over what it states, every time it runs. So requirements become properties, and their formal statements, models, judges and property-based tests are written, checked and frozen before the code; a worker cannot change them. Each property gets the lightest means that can establish it (types, static checks, tests, property-based tests, replay, model checks, solvers, proofs, or a judge), and no tool is special. What is lost: nobody probes a package that only declares `existing_checks`. The pilot, the wave scheduler, measures the difference against the previous review method; this note claims no result yet. Contracts still name the mistakes to detect, and never ask for tests of constant values, untouched behavior, "this is unchanged", or wall-clock time.
 
-Workers are also capped at ~12 shell invocations (reviews and re-gates 6). An interrupted or budget-exhausted review is a FAIL, never a PASS.
+Workers are also capped at ~12 shell invocations, plus at most 3 batched ones for the sweep before they finish (reviews and re-gates 6). An interrupted or budget-exhausted review is a FAIL, never a PASS.
 
 ## Worktree isolation (v0.16.0)
 

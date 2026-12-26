@@ -72,8 +72,8 @@ const BUDGET = 'BUDGET: at most 6 shell invocations. The gate is green; do not r
 // Their number is never limited.
 
 // The lines of a worker reply's `Suspicions:` section. It ends at the next field
-// of the reply (`not_verified: ...`). A reply that `dispatch wait --summary` cut
-// may have lost the section, so the file with the whole reply takes its place.
+// of the reply (`not_verified: ...`). `dispatch wait --summary`
+// keeps the section whole when it cuts a reply.
 function suspicionsOf(reply) {
   const cut = reply.match(/\n\[full answer: (.+)\]$/)
   const found = []
@@ -89,7 +89,6 @@ function suspicionsOf(reply) {
     line = line.replace(/^[-*]\s+/, '')
     if (!/^[-*().`\s]*(none)?[-*().`\s]*$/i.test(line)) found.push(line)
   }
-  if (cut) found.push(cut[1] + ' | the reply was cut, its Suspicions section may be missing here | read the end of this file | open')
   return found
 }
 

@@ -57,7 +57,7 @@ Refusal and size-gate outcomes, both returned without any dispatch:
 
 A run that starts returns `{ results, runEnd }`:
 
-- `results`: one entry per task, in `tasks` order. Each is `{id, pass, summary, rounds, reds, optional_hardening, feedback?, needsInstructor?, needsPermission?, denials?, missingProperties?, allowLarge?}`. `reds` counts the red gates; `allowLarge` appears when it was set.
+- `results`: one entry per task, in `tasks` order. Each is `{id, pass, summary, rounds, reds, optional_hardening, suspicions, feedback?, needsInstructor?, needsPermission?, denials?, missingProperties?, allowLarge?}`. `reds` counts the red gates; `allowLarge` appears when it was set. `suspicions` is a list of `{from: "worker"|"review", text}`, on a PASS too; triage every one.
 - `runEnd`: the text of the cleanup step (the `agent-exec isolate integrate` of the passing tasks into `<runId>`, then `agent-exec run-end --run <runId>`: sweep, cost report and run summary), verbatim. Report cost from its `== usage` section. The passing tasks now sit in integration tree `<runId>`: gate it, then `agent-exec isolate merge --task <runId> -m "<subject>"`; land only on the user's request.
 
 ## 4. The relay protocol

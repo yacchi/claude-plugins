@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -258,14 +259,38 @@ func AttachAnswerPath(cfg *config.Resolved, token string, result map[string]any)
 	}
 }
 
+// SuspicionsHead matches the line that opens the `Suspicions:` section of a
+// worker's reply; group 1 is what follows the colon on that line.
+var SuspicionsHead = regexp.MustCompile(`(?i)^[\s#*]*suspicions(?:[\s*]*:[\s*]*(.*)|[\s*]*)$`)
+
+// suspicionsAt is the byte offset of the reply's last Suspicions line, or
+// len(answer) without one.
+func suspicionsAt(answer string) int {
+	at, offset := len(answer), 0
+	for _, line := range strings.SplitAfter(answer, "\n") {
+		if SuspicionsHead.MatchString(strings.TrimRight(line, "\r\n")) {
+			at = offset
+		}
+		offset += len(line)
+	}
+	return at
+}
+
 // Summarize is a copy of result with `answer` cut to its first
-// SummaryAnswerChars code points (and answer_truncated: true) when longer.
+// SummaryAnswerChars code points (and answer_truncated: true) when longer. The
+// Suspicions section, which ends a reply, is kept whole: it is written for
+// whoever reads the summary.
 func Summarize(result map[string]any) map[string]any {
 	out := maps.Clone(result)
 	a := out["answer"]
 	if answer, ok := a.(string); ok {
-		if r := []rune(answer); len(r) > SummaryAnswerChars {
-			out["answer"] = string(r[:SummaryAnswerChars])
+		at := suspicionsAt(answer)
+		if r := []rune(answer[:at]); len(r) > SummaryAnswerChars {
+			kept := string(r[:SummaryAnswerChars])
+			if at < len(answer) {
+				kept += "\n" + answer[at:]
+			}
+			out["answer"] = kept
 			out["answer_truncated"] = true
 		}
 	}

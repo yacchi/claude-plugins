@@ -6,13 +6,11 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/dispatch"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
-var (
-	suspicionsHead = regexp.MustCompile(`(?i)^[\s#*]*suspicions(?:[\s*]*:[\s*]*(.*)|[\s*]*)$`)
-	replyField     = regexp.MustCompile(`^[A-Za-z_ ]+:(\s|$)`)
-)
+var replyField = regexp.MustCompile(`^[A-Za-z_ ]+:(\s|$)`)
 
 // splitSuspicions takes the `Suspicions:` section out of a worker's reply: the
 // reply without it, and its lines. The section ends at the next field of the
@@ -22,7 +20,7 @@ func splitSuspicions(answer string) (string, []string) {
 	inside := false
 	for _, line := range splitLines(answer) {
 		text := strings.TrimSpace(line)
-		head := suspicionsHead.FindStringSubmatch(line)
+		head := dispatch.SuspicionsHead.FindStringSubmatch(line)
 		switch {
 		case head != nil:
 			inside, text = true, head[1]

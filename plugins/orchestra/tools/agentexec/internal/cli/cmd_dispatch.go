@@ -48,7 +48,7 @@ func newDispatchCmd() *cobra.Command {
 	fl.StringVar(&f.token, "token", "", "dispatch token from `dispatch prepare`")
 	fl.BoolVar(&f.capture, "capture", false, "accepted for compatibility; dispatch always captures")
 	fl.BoolVar(&f.detach, "detach", false, "run as a detached background child")
-	fl.BoolVar(&f.summary, "summary", false, "print one compact line with the answer cut to 400 characters")
+	fl.BoolVar(&f.summary, "summary", false, "print one compact line with the answer cut to 400 characters (its Suspicions section is kept)")
 	fl.StringVar(&f.executor, "executor", "", "direct mode: run this executor without routing")
 	fl.StringVar(&f.model, "model", "", "direct mode: model")
 	fl.StringVar(&f.effort, "effort", "", "direct mode: effort")
@@ -333,7 +333,7 @@ func newDispatchWaitCmd() *cobra.Command {
 	}
 	token := cmd.Flags().String("token", "", "dispatch token")
 	maxWait := cmd.Flags().Int("max-wait", int(dispatch.DefaultMaxWait/time.Second), "seconds to poll")
-	summary := cmd.Flags().Bool("summary", false, "print one compact line with the answer cut to 400 characters")
+	summary := cmd.Flags().Bool("summary", false, "print one compact line with the answer cut to 400 characters (its Suspicions section is kept)")
 	_ = cmd.MarkFlagRequired("token")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		cfg, err := loadConfig()

@@ -67,7 +67,7 @@ Write the verdict JSON to the `Verdict:` path. Your last message is its first li
 
 With an output schema, return the fields through it. Otherwise your first line is `VERDICT: PASS` or `VERDICT: FAIL`, followed by the fields as YAML, and nothing else.
 
-Fields: `pass`, `summary` (one line), `feedback`, `missing_properties`, `optional_hardening`, `new_family`. Each feedback item has `id`, `family`, `case`, `expected`, `actual`, `cites`, and optionally `must_not_change` and `property`. Each missing property has `requirement`, `statement` and `example`. `pass` is false whenever `feedback` or `missing_properties` is not empty.
+Fields: `pass`, `summary` (one line), `feedback`, `missing_properties`, `optional_hardening`, `suspicions` (one line each: `<place> | <how it breaks> | <how to check> | <state>`; what you were given as claims, with what you found, and what you noticed and did not settle), `new_family`. Each feedback item has `id`, `family`, `case`, `expected`, `actual`, `cites`, and optionally `must_not_change` and `property`. Each missing property has `requirement`, `statement` and `example`. `pass` is false whenever `feedback` or `missing_properties` is not empty.
 
 Example of a FAIL with one feedback item and one missing property:
 

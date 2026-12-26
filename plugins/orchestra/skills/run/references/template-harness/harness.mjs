@@ -370,14 +370,14 @@ await check('(u) a task that ends without a review still returns its suspicions;
   assert(!prompt.includes('WORKER SUSPICIONS') && prompt.includes('Return in `suspicions`'), 'prompt without claims: ' + prompt)
 })
 
-await check('(v) a reply that was cut names the file with the whole one', async () => {
+await check('(v) a reply that was cut keeps its suspicions, without the pointer to the full reply', async () => {
+  const s = 'src/a.js | breaks on restart | kill it | open'
   const dispatchWait = {
-    status: 'ok', answer: 'IMPLEMENTED\n- long', answer_truncated: true, answer_path: '/s/t1.answer.txt',
+    status: 'ok', answer: 'IMPLEMENTED\n- long\nSuspicions:\n- ' + s, answer_truncated: true, answer_path: '/s/t1.answer.txt',
     isolation: { isolate: true, path: '/wt/t1' },
   }
-  const { result, calls } = await run([base('t1')], { dispatchWait })
-  assert(result[0].suspicions.length === 1 && result[0].suspicions[0].text.startsWith('/s/t1.answer.txt | '), JSON.stringify(result[0].suspicions))
-  assert(calls.find(c => c.label === 't1-verify-1').prompt.includes('/s/t1.answer.txt'), 'the review is not told of the file')
+  const { result } = await run([base('t1')], { dispatchWait })
+  assert(JSON.stringify(result[0].suspicions) === JSON.stringify([{ from: 'worker', text: s }]), JSON.stringify(result[0].suspicions))
 })
 
 console.log(passed + ' passed, ' + failed + ' failed')
