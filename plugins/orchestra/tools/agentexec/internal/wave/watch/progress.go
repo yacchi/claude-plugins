@@ -100,6 +100,15 @@ func Compute(statePath string, st *state.State, now float64, cost CostFunc) Prog
 	if st.Plan != "" {
 		p, _ = plan.Load(st.Plan)
 	}
+	if p != nil {
+		// The runner chooses by the widened ownership, so the forecast does too.
+		// An unreadable file ends the run; until then the plan's own is shown.
+		more, _ := state.ReadOverrides(statePath)
+		for i := range p.Packages {
+			pkg := &p.Packages[i]
+			pkg.FilesOwned = slices.Concat(pkg.FilesOwned, more[pkg.ID])
+		}
+	}
 	rec, hasRec := ReadRecord(statePath)
 	in := inputs{
 		plan: p, state: st, events: state.ReadEvents(statePath, -1), now: now,

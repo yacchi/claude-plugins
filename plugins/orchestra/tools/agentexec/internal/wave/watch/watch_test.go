@@ -417,3 +417,33 @@ func TestWaitDoneWithoutALandLeavesTheAnswerAlone(t *testing.T) {
 		t.Fatalf("no land: %s %+v line %s", a.Status, a.Land, a.Line)
 	}
 }
+
+// The forecast goes by the widened ownership, as the runner does.
+func TestNextRespectsAWidening(t *testing.T) {
+	store := newStore(t, "a", "b", "c")
+	dir := filepath.Dir(store.Path)
+	planPath := filepath.Join(dir, "plan.json")
+	for name, text := range map[string]string{
+		"s.md": "spec",
+		"plan.json": `{"preamble":[],"packages":[
+			{"id":"a","spec":"s.md","cls":"light","depends_on":[],"files_owned":["a.txt"],"est_seconds":10},
+			{"id":"b","spec":"s.md","cls":"light","depends_on":[],"files_owned":["b.txt"],"est_seconds":10},
+			{"id":"c","spec":"s.md","cls":"light","depends_on":[],"files_owned":["c.txt"],"est_seconds":10}]}`,
+		"plan-overrides.json": `{"b":{"files_owned_add":["a.txt"]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetStatus("a", "implementing", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Plan = planPath
+	if p := Compute(store.Path, &st, st.Updated, nil); len(p.Next) != 2 || p.Next[0] != "c" || p.Next[1] != "b" {
+		t.Errorf("next = %v, want c, then b, which waits for a", p.Next)
+	}
+}

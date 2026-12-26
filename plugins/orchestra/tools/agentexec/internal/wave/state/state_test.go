@@ -453,3 +453,37 @@ func TestRenderStatusRunnerGone(t *testing.T) {
 		t.Fatalf("header: %s", got)
 	}
 }
+
+// A writer that left a package somewhere else than it is now changes nothing:
+// a mark moved the package meanwhile.
+func TestMoveLeavesAPackageThatWasMovedMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	mine := &Store{Path: path, Clock: func() float64 { return 1 }, By: "runner"}
+	mark := &Store{Path: path, Clock: func() float64 { return 2 }}
+	if _, err := mine.Init("p", []string{"A"}, "i"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := mine.Move("A", "pending", "implementing", "", nil); !ok || err != nil {
+		t.Fatalf("move from where it is: %v %v", ok, err)
+	}
+	if err := mark.SetStatus("A", "pending", "again", nil); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := mine.Move("A", "implementing", "verifying", "", nil); ok || err != nil {
+		t.Errorf("move after the mark: %v %v", ok, err)
+	}
+	if ok, err := mine.MoveToNeed("A", "implementing", "escalate", "?"); ok || err != nil {
+		t.Errorf("need after the mark: %v %v", ok, err)
+	}
+	st, err := mine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := st.Packages["A"]; p.Status != "pending" || p.Detail != "again" || len(st.Needs) != 0 {
+		t.Errorf("the mark is lost: %+v %v", p, st.Needs)
+	}
+	events := ReadEvents(path, -1)
+	if len(events) != 2 || events[0]["by"] != "runner" || events[1]["by"] != nil {
+		t.Errorf("events %v", events)
+	}
+}

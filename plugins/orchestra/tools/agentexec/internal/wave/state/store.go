@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,7 +21,13 @@ type Store struct {
 	Path string
 	// Clock returns epoch seconds; injectable for tests.
 	Clock func() float64
+	// By names this store's writer in the status events it logs ("" = none),
+	// so a reader can tell the runner's own changes from a `wave mark`.
+	By string
 }
+
+// errMoved aborts a Move whose package is no longer where the caller left it.
+var errMoved = errors.New("moved meanwhile")
 
 func wallClock() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
@@ -157,7 +164,8 @@ func (s *Store) Update(fn func(*State) error) error {
 }
 
 // Snapshot is a deep copy of the current state; a missing or unreadable
-// file yields the zero State.
+// file yields the zero State. Only for display: whoever decides something from
+// the state uses Load, because the zero State looks like a wave without packages.
 func (s *Store) Snapshot() State {
 	st, err := s.read()
 	if err != nil {
@@ -185,7 +193,9 @@ func (s *Store) Init(planPath string, packageIDs []string, integrationTask strin
 	defer unlock()
 	now := s.Clock()
 	var st State
-	if _, statErr := os.Stat(s.Path); statErr == nil {
+	// Only a file that is not there is created: any other error hides a wave
+	// whose results a new file would erase.
+	if _, statErr := os.Stat(s.Path); !errors.Is(statErr, fs.ErrNotExist) {
 		if st, err = s.read(); err != nil {
 			return State{}, err
 		}
@@ -226,11 +236,23 @@ func (s *Store) Event(kind string, fields map[string]any) {
 // SetStatus moves a package to status, stamping `since` on a change and
 // logging a status event; fn (optional) sets the package's other fields.
 func (s *Store) SetStatus(pkg, status, detail string, fn func(*Package)) error {
+	_, err := s.Move(pkg, "", status, detail, fn)
+	return err
+}
+
+// Move is SetStatus for a writer that left the package at status from ("" =
+// wherever it is). It reports false and changes nothing when the package is no
+// longer there: another process, a `wave mark`, moved it meanwhile, and what it
+// asked for must not be overwritten.
+func (s *Store) Move(pkg, from, status, detail string, fn func(*Package)) (bool, error) {
 	if !contains(Statuses, status) {
-		return fmt.Errorf("unknown status: %q", status)
+		return false, fmt.Errorf("unknown status: %q", status)
 	}
-	return s.Update(func(st *State) error {
+	return moved(s.Update(func(st *State) error {
 		p := st.Pkg(pkg)
+		if from != "" && p.Status != from {
+			return errMoved
+		}
 		old := p.Status
 		if old != status {
 			p.Since = st.now
@@ -240,9 +262,24 @@ func (s *Store) SetStatus(pkg, status, detail string, fn func(*Package)) error {
 		if fn != nil {
 			fn(p)
 		}
-		st.Emit("status", map[string]any{"pkg": pkg, "from": old, "to": status, "detail": detail})
+		s.emitStatus(st, pkg, old, status, detail)
 		return nil
-	})
+	}))
+}
+
+func moved(err error) (bool, error) {
+	if errors.Is(err, errMoved) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Store) emitStatus(st *State, pkg, from, to, detail string) {
+	ev := map[string]any{"pkg": pkg, "from": from, "to": to, "detail": detail}
+	if s.By != "" {
+		ev["by"] = s.By
+	}
+	st.Emit("status", ev)
 }
 
 // UpdatePackage mutates a package's non-status fields (no event). Status and
@@ -257,10 +294,19 @@ func (s *Store) UpdatePackage(pkg string, fn func(*Package)) error {
 // AddNeed records a need and, for a package (pkg != ""), moves it to
 // "needs". An empty pkg is a wave-level need.
 func (s *Store) AddNeed(pkg, kind, detail string) error {
+	_, err := s.MoveToNeed(pkg, "", kind, detail)
+	return err
+}
+
+// MoveToNeed is AddNeed with Move's from.
+func (s *Store) MoveToNeed(pkg, from, kind, detail string) (bool, error) {
 	if !contains(NeedKinds, kind) {
-		return fmt.Errorf("unknown need kind: %q", kind)
+		return false, fmt.Errorf("unknown need kind: %q", kind)
 	}
-	return s.Update(func(st *State) error {
+	return moved(s.Update(func(st *State) error {
+		if pkg != "" && from != "" && st.Pkg(pkg).Status != from {
+			return errMoved
+		}
 		n := Need{Kind: kind, Detail: detail, At: st.now}
 		if pkg != "" {
 			n.ID = &pkg
@@ -277,9 +323,9 @@ func (s *Store) AddNeed(pkg, kind, detail string) error {
 		}
 		p.Status = "needs"
 		p.Detail = detail
-		st.Emit("status", map[string]any{"pkg": pkg, "from": old, "to": "needs", "detail": detail})
+		s.emitStatus(st, pkg, old, "needs", detail)
 		return nil
-	})
+	}))
 }
 
 // ClearNeed drops every need recorded for pkg ("" = wave-level ones).
