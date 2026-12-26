@@ -15,6 +15,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/checks"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/integrate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/verify"
@@ -136,8 +137,8 @@ func (r *runner) finalChecks() ([]failure, bool) {
 	var failures []failure
 	if len(items) > 0 {
 		var files []string
-		if out, err := gitRun(r.intPath, "diff", "--name-only", r.base+"..HEAD"); err == nil {
-			files = nonBlank(splitLines(out))
+		if paths, err := gitx.Paths(r.intPath, "diff", "--name-only", "--no-renames", r.base+"..HEAD"); err == nil {
+			files = paths
 		}
 		results := checks.Run(r.intPath, items, checks.Options{
 			Files: files, SlotDir: c.slotDir, MaxParallel: c.maxParallel, RunAll: true,
@@ -180,22 +181,46 @@ type integratedEntry struct {
 	files []string
 }
 
+type namedCommit struct {
+	subject string
+	files   []string
+}
+
+// namedCommits reads `git log -z --format=%x00%s --name-only`. Every field
+// ends with a NUL, so an empty one, which no path is, comes before each
+// subject; git puts a newline before a commit's first path.
+func namedCommits(out string) []namedCommit {
+	var commits []namedCommit
+	subject := false
+	for _, field := range strings.Split(out, "\x00") {
+		switch {
+		case subject:
+			commits = append(commits, namedCommit{subject: field})
+			subject = false
+		case field == "":
+			subject = true
+		case len(commits) > 0:
+			c := &commits[len(commits)-1]
+			if len(c.files) == 0 {
+				field = strings.TrimPrefix(field, "\n")
+			}
+			c.files = append(c.files, field)
+		}
+	}
+	return commits
+}
+
 // integratedFiles is (pid, files) for every integrate commit since the
 // base, oldest first; a later `orchestra revert` drops the package's entry.
 func (r *runner) integratedFiles() []integratedEntry {
-	out, err := gitRun(r.intPath, "log", "--reverse", "--format=%x00%s", "--name-only", r.base+"..HEAD")
+	out, err := gitRun(r.intPath, "log", "-z", "--reverse", "--format=%x00%s", "--name-only", "--no-renames", r.base+"..HEAD")
 	if err != nil {
 		return nil
 	}
 	byTask := r.taskMap()
 	var entries []integratedEntry
-	blocks := strings.Split(out, "\x00")
-	for _, block := range blocks[1:] {
-		lines := nonBlank(splitLines(block))
-		if len(lines) == 0 {
-			continue
-		}
-		subject, files := lines[0], lines[1:]
+	for _, c := range namedCommits(out) {
+		subject, files := c.subject, c.files
 		if task, ok := strings.CutPrefix(subject, "orchestra integrate "); ok {
 			if pid, ok := byTask[task]; ok {
 				entries = append(entries, integratedEntry{pid, files})

@@ -319,8 +319,8 @@ func asList(v any) []any {
 	return nil
 }
 
-// word is \w for Unicode: letters, digits, _.
-const word = `\p{L}\p{N}_`
+// word is \w for Unicode: letters with their marks, digits, _.
+const word = `\p{L}\p{M}\p{N}_`
 
 var (
 	pathChars = regexp.MustCompile(`^[` + word + `@.+*?\[\]/-]+$`)

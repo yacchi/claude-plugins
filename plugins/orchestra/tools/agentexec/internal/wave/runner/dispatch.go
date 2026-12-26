@@ -14,6 +14,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/dispatch"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
@@ -86,8 +87,8 @@ func (r *runner) refresh(pid, head string) (bool, string) {
 		_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Tree = &tree })
 	}
 	var changed []string
-	if out, err := gitRun(r.intPath, "diff", "--name-only", res.OldBaseline+".."+head); err == nil {
-		changed = nonBlank(splitLines(out))
+	if paths, err := gitx.Paths(r.intPath, "diff", "--name-only", "--no-renames", res.OldBaseline+".."+head); err == nil {
+		changed = paths
 	}
 	r.setRefresh(pid, refreshState{
 		fresh: true, carried: res.PatchFile != "" && len(res.Files) > 0, patchFile: res.PatchFile,
