@@ -49,8 +49,8 @@
   "kind": "defect",
   "rule": "stop",
   "file": "plugins/orchestra/tools/agentexec/internal/wave/runner/loop.go",
-  "find": "\treason := r.stopCheck()\n\tif reason == \"\" && len(selected) > 0 {",
-  "replace": "\treason := \"\"\n\tif len(running) == 0 {\n\t\treason = r.stopCheck()\n\t}\n\tif reason == \"\" && len(selected) > 0 {",
+  "find": "\treason := r.stopCheck()\n\tif reason == \"\" && starts() > 0 {",
+  "replace": "\treason := \"\"\n\tif len(running) == 0 {\n\t\treason = r.stopCheck()\n\t}\n\tif reason == \"\" && starts() > 0 {",
   "summary": "a stop request is only looked at when nothing runs"
  },
  {
@@ -85,8 +85,8 @@
   "kind": "outside",
   "rule": "progress",
   "file": "plugins/orchestra/tools/agentexec/internal/wave/runner/integrate.go",
-  "find": "_ = r.store.SetStatus(pid, \"integrated\", \"changed nothing\", nil)",
-  "replace": "_ = r.store.SetStatus(pid, \"failed\", \"changed nothing\", nil)",
+  "find": "r.move(pid, \"integrated\", \"changed nothing\", nil)",
+  "replace": "r.move(pid, \"failed\", \"changed nothing\", nil)",
   "summary": "a package that changed nothing counts as failed, so its dependents never start"
  },
  {
