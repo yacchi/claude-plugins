@@ -417,3 +417,61 @@ func TestWaitDoneWithoutALandLeavesTheAnswerAlone(t *testing.T) {
 		t.Fatalf("no land: %s %+v line %s", a.Status, a.Land, a.Line)
 	}
 }
+
+// The forecast goes by the widened ownership, as the runner does.
+func TestNextRespectsAWidening(t *testing.T) {
+	store := newStore(t, "a", "b", "c")
+	dir := filepath.Dir(store.Path)
+	planPath := filepath.Join(dir, "plan.json")
+	for name, text := range map[string]string{
+		"s.md": "spec",
+		"plan.json": `{"preamble":[],"packages":[
+			{"id":"a","spec":"s.md","cls":"light","depends_on":[],"files_owned":["a.txt"],"est_seconds":10},
+			{"id":"b","spec":"s.md","cls":"light","depends_on":[],"files_owned":["b.txt"],"est_seconds":10},
+			{"id":"c","spec":"s.md","cls":"light","depends_on":[],"files_owned":["c.txt"],"est_seconds":10}]}`,
+		"plan-overrides.json": `{"b":{"files_owned_add":["a.txt"]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetStatus("a", "implementing", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Plan = planPath
+	if p := Compute(store.Path, &st, st.Updated, nil); len(p.Next) != 2 || p.Next[0] != "c" || p.Next[1] != "b" {
+		t.Errorf("next = %v, want c, then b, which waits for a", p.Next)
+	}
+}
+
+// The forecast goes by what the scheduler goes by: a package that was handed
+// back waits, whatever its status says, and one that a mark set to pending while
+// it runs keeps its place and its files.
+func TestProgressGoesByWhatRuns(t *testing.T) {
+	waits, runs := status("verifying", 900), status("pending", 900)
+	waits.Job, runs.Job = new(int), ptr(os.Getpid())
+	in := etaFixture(
+		[]plan.Package{pkg("a", 100), pkg("b", 100), pkg("c", 100)},
+		map[string]*state.Package{"a": runs, "b": waits, "c": status("pending", 0)},
+		map[string]float64{"a": 900},
+	)
+	for i, own := range []string{"x/**", "y", "x/f"} {
+		in.plan.Packages[i].FilesOwned = []string{own}
+	}
+	p := build(in)
+	if len(p.Running) != 1 || p.Running[0].ID != "a" || p.Running[0].Phase != "implementing" || p.Pending != 2 {
+		t.Errorf("running %+v, pending %d", p.Running, p.Pending)
+	}
+	if len(p.Next) != 2 || p.Next[0] != "b" || p.Next[1] != "c" {
+		t.Errorf("next = %v", p.Next)
+	}
+	gone := 1 << 30
+	runs.Job, runs.Status = &gone, "implementing"
+	if p := build(in); len(p.Running) != 0 || len(p.Interrupted) != 1 {
+		t.Errorf("the run is gone: running %+v, interrupted %+v", p.Running, p.Interrupted)
+	}
+}

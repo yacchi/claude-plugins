@@ -15,8 +15,8 @@ import (
 )
 
 // DecisionError is a decision that was not applied. Code is the CLI exit
-// status: 1 refused by the sandbox rules, 2 nothing to decide or the
-// dialog could not be answered.
+// status: 1 refused by the sandbox rules or not stored, 2 nothing to decide or
+// the dialog could not be answered, 3 the wave's state cannot be used.
 type DecisionError struct {
 	Code int
 	Msg  string
@@ -150,11 +150,16 @@ func appendNote(stateDir, pid, line string) error {
 	return err
 }
 
-func resume(store *state.Store, pid, detail string) error {
-	if err := store.ClearNeed(pid); err != nil {
-		return err
-	}
-	return store.SetStatus(pid, "pending", detail, nil)
+// resume hands pid back in the caller's Update, its needs dropped with it.
+func resume(store *state.Store, st *state.State, pid, detail string) error {
+	st.DropNeeds(pid)
+	return store.Put(st, pid, "pending", detail, nil)
+}
+
+// notResumed is a decision that is stored, but whose packages still wait.
+func notResumed(statePath string, err error) *DecisionError {
+	return &DecisionError{Code: 3, Msg: fmt.Sprintf("the decision is stored, but no package was handed back: %s; repair %s, "+
+		"then hand each back with agent-exec wave mark --state %s --pkg ID --status pending", err, statePath, statePath)}
 }
 
 // networkNeedHosts is the hosts of pid's `network` need (nil: no such need).
@@ -195,31 +200,38 @@ func decideNet(cfg *config.Resolved, statePath string, it *Item, decision, reaso
 	if err != nil {
 		return nil, &DecisionError{Code: 1, Msg: err.Error()}
 	}
-	st := store.Snapshot()
 	stateOf := hostState(sandbox.ConfigOf(cfg).Network, ap)
+	note, verb := fmt.Sprintf("network access to %s was declined: %s. Finish without it or ESCALATE.", h, reason), "declined"
+	if decision == "allow" {
+		note, verb = fmt.Sprintf("network access to %s is now allowed (%s). Continue the task.", h, reason), "allowed"
+	}
 	var resumed []string
-	for _, p := range it.Packages {
-		hosts := networkNeedHosts(&st, p.ID)
-		if hosts == nil || !contains(hosts, h) {
-			continue // a live session already got the domain pushed
-		}
-		note := fmt.Sprintf("network access to %s was declined: %s. Finish without it or ESCALATE.", h, reason)
-		if decision == "allow" {
-			note = fmt.Sprintf("network access to %s is now allowed (%s). Continue the task.", h, reason)
-		}
-		_ = appendNote(stateDir, p.ID, note)
-		decidedAll := true
-		for _, other := range hosts {
-			decidedAll = decidedAll && stateOf(other) != ""
-		}
-		if decidedAll {
-			verb := "declined"
-			if decision == "allow" {
-				verb = "allowed"
+	err = store.Update(func(st *state.State) error {
+		for _, p := range it.Packages {
+			hosts := networkNeedHosts(st, p.ID)
+			if hosts == nil || !contains(hosts, h) {
+				continue // a live session already got the domain pushed
 			}
-			_ = resume(store, p.ID, fmt.Sprintf("network %s %s", h, verb))
+			// First: a running wave may start the package as soon as it is back.
+			if err := appendNote(stateDir, p.ID, note); err != nil {
+				return err
+			}
+			decidedAll := true
+			for _, other := range hosts {
+				decidedAll = decidedAll && stateOf(other) != ""
+			}
+			if !decidedAll {
+				continue
+			}
+			if err := resume(store, st, p.ID, fmt.Sprintf("network %s %s", h, verb)); err != nil {
+				return err
+			}
 			resumed = append(resumed, p.ID)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, notResumed(statePath, err)
 	}
 	return resumed, nil
 }
@@ -231,6 +243,7 @@ func decidePath(cfg *config.Resolved, statePath string, it *Item, decision, reas
 	if !truthy(target) {
 		target = it.Path
 	}
+	verb, note := "declined", fmt.Sprintf("%s is off-limits: %s", valText(it.Path), reason)
 	if decision == "allow" {
 		text, _ := target.(string)
 		if !truthy(target) {
@@ -246,20 +259,27 @@ func decidePath(cfg *config.Resolved, statePath string, it *Item, decision, reas
 		if _, err := sandbox.AddGrantEntry(real, by, "", reason); err != nil {
 			return nil, &DecisionError{Code: 1, Msg: "refused: " + err.Error()}
 		}
-		_ = appendNote(stateDir, pid, fmt.Sprintf("%s is now granted (%s). Continue the task.", real, reason))
-	} else {
-		_ = appendNote(stateDir, pid, fmt.Sprintf("%s is off-limits: %s", valText(it.Path), reason))
-	}
-	verb := "declined"
-	if decision == "allow" {
-		verb = "granted"
+		verb, note = "granted", fmt.Sprintf("%s is now granted (%s). Continue the task.", real, reason)
 	}
 	store, err := state.Open(statePath)
 	if err != nil {
 		return nil, &DecisionError{Code: 1, Msg: err.Error()}
 	}
-	_ = resume(store, pid, fmt.Sprintf("permission %s %s", valText(target), verb))
-	return []string{pid}, nil
+	resumed := []string{pid}
+	err = store.Update(func(st *state.State) error {
+		if p := st.Packages[pid]; p == nil || p.Status != "needs" {
+			resumed = nil // handed back meanwhile: the mark said how it goes on
+			return nil
+		}
+		if err := appendNote(stateDir, pid, note); err != nil {
+			return err
+		}
+		return resume(store, st, pid, fmt.Sprintf("permission %s %s", valText(target), verb))
+	})
+	if err != nil {
+		return nil, notResumed(statePath, err)
+	}
+	return resumed, nil
 }
 
 func decideDialog(env Env, statePath string, it *Item, decision string) ([]string, *DecisionError) {

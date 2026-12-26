@@ -62,6 +62,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -86,6 +87,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -110,6 +112,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -166,6 +169,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",
@@ -182,6 +186,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -206,6 +211,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -230,6 +236,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -302,6 +309,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",

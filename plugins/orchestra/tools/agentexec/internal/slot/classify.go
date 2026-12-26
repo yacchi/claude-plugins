@@ -188,6 +188,28 @@ func Classify(command string, extra []*regexp.Regexp) Class {
 	return c
 }
 
+// shellKeywords open a command inside a compound one, on its first word.
+var shellKeywords = map[string]bool{
+	"do": true, "then": true, "else": true, "elif": true, "if": true, "while": true, "until": true, "!": true, "{": true,
+}
+
+// Commands are the simple commands of a line as words, without shell keywords,
+// env assignments and wrappers. A quoted string is the word _ and heredoc
+// bodies are dropped, so what is only mentioned is never a command.
+func Commands(command string) [][]string {
+	var out [][]string
+	for _, seg := range segments(command) {
+		w := strings.Fields(seg)
+		for len(w) > 0 && shellKeywords[w[0]] {
+			w = w[1:]
+		}
+		if w = unwrap(w); len(w) > 0 {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // CompileExtra compiles `throttle.heavy_extra`; an invalid pattern is
 // skipped.
 func CompileExtra(patterns []string) []*regexp.Regexp {

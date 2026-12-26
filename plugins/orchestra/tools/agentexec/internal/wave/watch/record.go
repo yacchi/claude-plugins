@@ -82,10 +82,20 @@ func (r Record) Flag(name string) (string, bool) {
 // (not a reused pid) and whose argv names this state file.
 func (r Record) Alive(statePath string) bool {
 	st, ok := r.Flag("state")
-	if !ok || abs(st) != abs(statePath) || !fsutil.PIDAlive(r.PID) {
+	if !ok || abs(st) != abs(statePath) {
 		return false
 	}
-	age, gone, known := processAge(r.PID)
+	return StartedAt(r.PID, r.StartedAt)
+}
+
+// StartedAt reports whether pid is a live, non-zombie process that started
+// at the epoch second at (not a reused pid). Without a way to read process
+// start times the pid alone decides.
+func StartedAt(pid int, at int64) bool {
+	if !fsutil.PIDAlive(pid) {
+		return false
+	}
+	age, gone, known := processAge(pid)
 	if !known {
 		return true // no ps to tell a reused pid apart: trust the pid
 	}
@@ -93,7 +103,7 @@ func (r Record) Alive(statePath string) bool {
 		return false
 	}
 	started := float64(time.Now().Unix()) - age
-	return math.Abs(started-float64(r.StartedAt)) <= startSlack
+	return math.Abs(started-float64(at)) <= startSlack
 }
 
 // processAge is a process's age in seconds, gone for a zombie or a pid

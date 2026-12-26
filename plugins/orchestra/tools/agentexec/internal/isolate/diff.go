@@ -3,7 +3,6 @@ package isolate
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
@@ -106,20 +105,23 @@ func DiffWith(root, task, session string, withPatch bool, f ChangeFilter) (DiffR
 	_, _ = gitx.Run(wt.Path, append([]string{"add", "-A", "-N"}, spec...)...)
 	// A diff git could not compute is an error, never "nothing changed":
 	// remove's review gate would read empty files as clean.
-	names, err := gitx.Run(wt.Path, append([]string{"diff", "--name-status", baseline}, spec...)...)
+	names, err := gitx.Run(wt.Path, append([]string{"diff", "--name-status", "-z", baseline}, spec...)...)
 	if err != nil {
 		return DiffResult{Status: "error", Reason: diffFailed(task, baseline, err)}, nil
 	}
 	files, added := []string{}, 0
-	for _, line := range strings.Split(names, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	// "<status>" then the path, or two paths for a rename or copy: the new one
+	// is the last.
+	fields := splitZ(names)
+	for i := 0; i+1 < len(fields); i += 2 {
+		status := fields[i]
+		if status[0] == 'R' || status[0] == 'C' {
+			i++
 		}
-		// "<status>\t<path>", or "<status>\t<old>\t<new>" for a rename or
-		// copy: the path is the last field (a tab inside one is quoted).
-		fields := strings.Split(line, "\t")
-		files = append(files, fields[len(fields)-1])
-		if fields[0] == "A" {
+		if i+1 < len(fields) {
+			files = append(files, fields[i+1])
+		}
+		if status == "A" {
 			added++
 		}
 	}
@@ -149,14 +151,8 @@ func excludedFiles(wt, baseline string, f ChangeFilter) (int, []string) {
 		append([]string{"ls-files", "--others", "--exclude-standard"}, spec...),
 		append([]string{"diff", "--name-only", "--no-renames", baseline}, spec...),
 	} {
-		out, err := gitx.Run(wt, args...)
-		if err != nil {
-			continue
-		}
-		for _, p := range strings.Split(out, "\n") {
-			if p = strings.TrimSpace(p); p != "" {
-				paths = append(paths, p)
-			}
+		if list, err := gitx.Paths(wt, args...); err == nil {
+			paths = append(paths, list...)
 		}
 	}
 	var dirs []string

@@ -14,6 +14,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/dispatch"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
@@ -32,12 +33,19 @@ func (r *runner) refresh(pid, head string) (bool, string) {
 		r.setRefresh(pid, refreshState{fresh: true})
 		return true, ""
 	}
-	baseline, _ := isolate.ReadBaseline(path)
-	if baseline == "" || baseline == head {
+	baseline, ok := isolate.ReadBaseline(path)
+	if !ok {
+		// Not even its HEAD can be read, so nobody can say what it starts from.
+		r.need(pid, "dispatch-error", fmt.Sprintf("the worktree %s is damaged: git cannot read its HEAD; save what you need from it, remove it with "+
+			"agent-exec isolate remove --force --task %s, then agent-exec wave mark --state %s --pkg %s --status pending", path, r.task(pid), r.statePath, pid))
+		return false, ""
+	}
+	if baseline == head {
 		r.setRefresh(pid, refreshState{})
 		return true, ""
 	}
 	if _, err := gitRun(r.intPath, "merge-base", "--is-ancestor", head, baseline); err == nil {
+		r.setRefresh(pid, refreshState{})
 		return true, "" // the tree already sits on top of the integration HEAD
 	}
 	if r.host != nil && r.host.Name() == "herdr" {
@@ -75,9 +83,12 @@ func (r *runner) refresh(pid, head string) (bool, string) {
 	default:
 		return true, ""
 	}
+	if tree := res.Path; tree != "" {
+		_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Tree = &tree })
+	}
 	var changed []string
-	if out, err := gitRun(r.intPath, "diff", "--name-only", res.OldBaseline+".."+head); err == nil {
-		changed = nonBlank(splitLines(out))
+	if paths, err := gitx.Paths(r.intPath, "diff", "--name-only", "--no-renames", res.OldBaseline+".."+head); err == nil {
+		changed = paths
 	}
 	r.setRefresh(pid, refreshState{
 		fresh: true, carried: res.PatchFile != "" && len(res.Files) > 0, patchFile: res.PatchFile,
@@ -112,10 +123,12 @@ func (r *runner) correctionPath(pid string) string {
 	return filepath.Join(r.stateDir, "corrections", pid+".md")
 }
 
-func (r *runner) writeContext(pid, refreshNote string) (string, error) {
-	pkg := r.pkg(pid)
+// writeContext writes the package's context file: everything it owns, and
+// news, the widenings its session has not been told of. dispatch calls it for
+// every dispatch, whatever phase it belongs to.
+func (r *runner) writeContext(pid, refreshNote, news string) (string, error) {
 	tree := "the isolated worktree you are started in (your cwd)"
-	if p := r.store.Snapshot().Packages[pid]; p != nil && p.Tree != nil && *p.Tree != "" {
+	if p := r.pkgState(pid); p.Tree != nil && *p.Tree != "" {
 		tree = *p.Tree
 	}
 	lines := []string{
@@ -126,7 +139,7 @@ func (r *runner) writeContext(pid, refreshNote string) (string, error) {
 		"",
 		"You own only these paths (files_owned); change nothing else:",
 	}
-	owned := pkg.FilesOwned
+	owned := r.owned(pid)
 	if len(owned) == 0 {
 		owned = []string{"(none listed)"}
 	}
@@ -137,8 +150,18 @@ func (r *runner) writeContext(pid, refreshNote string) (string, error) {
 		"",
 		"Carry-over: anything you need changed outside files_owned goes, one "+
 			"self-contained instruction per line with file paths, into "+
-			filepath.Join(r.stateDir, "carry", pid+".carry.md")+" -- never "+
+			state.CarryPath(r.statePath, pid)+" -- never "+
 			"into the code. Finish your own scope anyway.",
+		"",
+		"Sweep before you finish, while you still hold the code: go once, in at most 3 "+
+			"batched calls, through every unit you changed or had to understand and ask what "+
+			"you assumed without checking; boundaries, order, concurrency, crash and restart, "+
+			"cleanup; where else the same mistake is; what was wrong before, also outside your "+
+			"files. Fix what is confirmed and lies inside your spec and files_owned. Append "+
+			"everything else to the carry-over file, however many there are, one line each: "+
+			"`<place> | <how it breaks> | <how to check> | open` (or `confirmed, not mine`). "+
+			"If you cannot write that file, end your reply with a line `Suspicions:` and these "+
+			"lines. With none, write nothing.",
 		"",
 		"Read the current code before trusting the spec's paths: other packages "+
 			"have moved code since it was written.",
@@ -165,11 +188,8 @@ func (r *runner) writeContext(pid, refreshNote string) (string, error) {
 	if refreshNote != "" {
 		lines = append(lines, "", refreshNote)
 	}
-	r.mu.Lock()
-	widen := r.widenNotes[pid]
-	r.mu.Unlock()
-	if widen != "" {
-		lines = append(lines, "", widen)
+	if news != "" {
+		lines = append(lines, "", news)
 	}
 	path := r.contextPath(pid)
 	return path, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
@@ -225,6 +245,18 @@ func (r *runner) postFullSent(pid string) {
 func (r *runner) dispatch(pid string, promptFiles []string, noResume bool, kind string, attempt int) (string, map[string]any) {
 	r.emit("dispatch-start", pid, map[string]any{"attempt": attempt, "cls": r.pkg(pid).Cls, "kind": kind})
 	started := time.Now()
+	r.mu.Lock()
+	note := r.notes[pid]
+	r.mu.Unlock()
+	untold, news := r.widenNews(pid)
+	context, err := r.writeContext(pid, note, news)
+	if err != nil {
+		panic(runnerError{"OSError", err.Error()})
+	}
+	if len(untold) > 0 && !containsStr(promptFiles, context) {
+		// A correction to a session that keeps the old contract in its head.
+		promptFiles = append([]string{context}, promptFiles...)
+	}
 	end := map[string]any{"status": "error", "executor": nil}
 	defer func() {
 		end["seconds"] = math.Round(time.Since(started).Seconds()*1000) / 1000
@@ -252,10 +284,13 @@ func (r *runner) dispatch(pid string, promptFiles []string, noResume bool, kind 
 	} else {
 		token, result = r.dispatchOnce(pid, promptFiles, noResume)
 		if result["status"] == "delegate" && r.host != nil {
-			result = r.hostStart(pid, token, result, promptFiles, keepTree)
+			result = r.hostStart(pid, token, result, promptFiles, keepTree, news)
 		}
 	}
 	end["status"], end["executor"] = result["status"], result["executor"]
+	if len(untold) > 0 && reachedAgent(result) {
+		r.toldOf(pid, untold)
+	}
 	return token, result
 }
 
@@ -316,10 +351,17 @@ func resumeGateSameTree(a, b string) bool {
 }
 
 // dispatchOnce is prepare + dispatch with the one unavailable retry; status
-// "_stop" means the executor pool is exhausted (reason in "reason").
+// "_stop" means the executor pool is exhausted (reason in "reason"),
+// "_taken-back" that the package is no longer this job's.
 func (r *runner) dispatchOnce(pid string, promptFiles []string, noResume bool) (string, map[string]any) {
 	pkg := r.pkg(pid)
 	trace.Lock(&r.intLock, "wave integration", trace.Attrs{Pkg: pid})
+	if r.pkgState(pid).Status != r.jobStatus(pid) {
+		// A mark or a revert came while this waited for the lock: what the
+		// worker would start from is not what the package was chosen with.
+		r.intLock.Unlock()
+		return "", map[string]any{"status": "_taken-back"}
+	}
 	r.cleanIntegration("pre-dispatch")
 	token, err := r.exec.Prepare(promptFiles, pkg.Cls, r.intPath, r.isolateMode(), r.task(pid), r.opts.RunID)
 	r.intLock.Unlock()
@@ -455,7 +497,7 @@ func capitalize(s string) string {
 // hostStart runs a `delegate` package in a new host session instead of
 // handing it to the instructor; the result is dispatch-shaped. keepTree is
 // a retired session's tree, which the new session continues in.
-func (r *runner) hostStart(pid, token string, delegated map[string]any, promptFiles []string, keepTree string) map[string]any {
+func (r *runner) hostStart(pid, token string, delegated map[string]any, promptFiles []string, keepTree, news string) map[string]any {
 	// No orchestra tree may hold the task id into Start: a `cli` dispatch
 	// makes none for this route, but an attempt that routed to a CLI
 	// executor first (and came back unavailable) did. Drop it (it holds
@@ -486,7 +528,7 @@ func (r *runner) hostStart(pid, token string, delegated map[string]any, promptFi
 		r.mu.Lock()
 		note := r.notes[pid]
 		r.mu.Unlock()
-		_, _ = r.writeContext(pid, note) // WORKING TREE = the host's tree
+		_, _ = r.writeContext(pid, note, news) // WORKING TREE = the host's tree
 	}
 	return r.hostPrompt(pid, s, promptFiles, token)
 }
@@ -499,9 +541,11 @@ func (r *runner) hostAddDirs() []string {
 	for _, p := range r.plan.Preamble {
 		dirs = append(dirs, filepath.Dir(absPath(p)))
 	}
+	r.mu.Lock()
 	for _, pkg := range r.plan.Packages {
 		dirs = append(dirs, filepath.Dir(absPath(pkg.Spec)))
 	}
+	r.mu.Unlock()
 	if rt, ok := r.host.(host.Runtime); ok {
 		for _, p := range rt.Settings().AddDirs {
 			expanded := expandUser(expandVars(p))

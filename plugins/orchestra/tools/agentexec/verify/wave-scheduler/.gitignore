@@ -1,0 +1,6 @@
+plan.verify.json*
+plan.planning.json*
+plan.review*
+plan.freeze*
+frozen/
+compare/results/

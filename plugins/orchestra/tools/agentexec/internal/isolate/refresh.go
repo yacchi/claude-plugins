@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
@@ -34,24 +35,13 @@ type Conflict struct {
 // from git's own reporting (the diff filter, else the raw unmerged index
 // entries).
 func UnmergedConflicts(wt string) []Conflict {
-	var names []string
-	if out, err := gitx.Run(wt, "diff", "--name-only", "--diff-filter=U"); err == nil {
-		for _, n := range strings.Split(out, "\n") {
-			if n = strings.TrimSpace(n); n != "" {
-				names = append(names, n)
-			}
-		}
-	}
+	names, _ := gitx.Paths(wt, "diff", "--name-only", "--diff-filter=U")
 	if len(names) == 0 {
-		if out, err := gitx.Run(wt, "ls-files", "-u"); err == nil {
-			seen := map[string]bool{}
-			for _, line := range strings.Split(out, "\n") {
-				_, name, ok := strings.Cut(line, "\t")
-				name = strings.TrimSpace(name)
-				if ok && name != "" && !seen[name] {
-					seen[name] = true
-					names = append(names, name)
-				}
+		// One "<mode> <id> <stage>\t<path>" per side of each conflict.
+		list, _ := gitx.Paths(wt, "ls-files", "-u")
+		for _, entry := range list {
+			if _, name, ok := strings.Cut(entry, "\t"); ok && !slices.Contains(names, name) {
+				names = append(names, name)
 			}
 		}
 	}

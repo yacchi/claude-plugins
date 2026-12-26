@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -55,7 +56,10 @@ var deps = map[string][]string{
 	"internal/telemetry":          {"internal/config"},
 	"internal/usage":              {"internal/ledger", "internal/telemetry", "internal/config", "internal/transcript"},
 	"internal/dispatch":           {"internal/route", "internal/readiness", "internal/cooldown", "internal/isolate", "internal/capture", "internal/ledger", "internal/telemetry", "internal/sandbox"},
-	"internal/planning":           {"internal/config", "internal/wave/plan", "internal/dispatch", "internal/isolate"},
+	"internal/planning":           {"internal/config", "internal/wave/plan", "internal/dispatch", "internal/isolate", "internal/formal", "internal/verify"},
+	"internal/formal":             {"internal/wave/plan", "internal/tools"},
+	"internal/verify":             {"internal/formal", "internal/wave/plan"},
+	"internal/gate":               {"internal/isolate", "internal/checks"},
 	"internal/slot":               {"internal/config"},
 	"internal/stall":              {"internal/config", "internal/transcript"},
 	"internal/checks":             {"internal/config", "internal/fsutil", "internal/slot"},
@@ -65,11 +69,11 @@ var deps = map[string][]string{
 	"internal/host/herdr":         {"internal/host", "internal/transcript"},
 	"internal/host/orca":          {"internal/host", "internal/transcript"},
 	"internal/approvals":          {"internal/wave/state", "internal/wave/plan", "internal/sandbox", "internal/host/herdr", "internal/host/orca"},
-	"internal/wave/runner":        {"internal/quota", "internal/wave/plan", "internal/wave/state", "internal/checks", "internal/isolate", "internal/integrate", "internal/host", "internal/host/herdr", "internal/host/orca", "internal/approvals", "internal/cooldown", "internal/ledger", "internal/dispatch", "internal/transcript", "internal/statusfile", "internal/wave/watch"},
+	"internal/wave/runner":        {"internal/quota", "internal/wave/plan", "internal/wave/state", "internal/checks", "internal/isolate", "internal/integrate", "internal/host", "internal/host/herdr", "internal/host/orca", "internal/approvals", "internal/cooldown", "internal/ledger", "internal/dispatch", "internal/transcript", "internal/statusfile", "internal/wave/watch", "internal/formal", "internal/verify"},
 	"internal/pilogin":            {"internal/host/herdr", "internal/tools", "internal/sandbox"},
 	"internal/advise":             {"internal/wave/plan"},
 	"internal/hookrun":            {"internal/isolate", "internal/advise"},
-	"internal/doctor":             {"internal/readiness", "internal/route", "internal/cooldown", "internal/sandbox", "internal/srt", "internal/tools", "internal/host/herdr", "internal/hookrun"},
+	"internal/doctor":             {"internal/readiness", "internal/route", "internal/cooldown", "internal/sandbox", "internal/srt", "internal/tools", "internal/host/herdr", "internal/hookrun", "internal/formal"},
 	"internal/install":            {"internal/paths"},
 	"internal/cli":                {"*"},
 	"cmd/agent-exec":              {"internal/cli"},
@@ -225,6 +229,27 @@ func TestFileLength(t *testing.T) {
 		fh.Close()
 		if n > maxLines {
 			t.Errorf("%s has %d lines (max %d): split it", f.path, n, maxLines)
+		}
+	}
+}
+
+// TestOnlyFormalNamesTools keeps everything outside internal/formal (plan
+// next, plan lint, the freeze, the gate, doctor) free of any one verification
+// tool: a tool is reached through its adapter, so swapping or adding a tool
+// touches internal/formal only. Test files are exempt; they may name a tool
+// when they test its adapter.
+func TestOnlyFormalNamesTools(t *testing.T) {
+	toolWord := regexp.MustCompile(`(?i)\b(lean|quint|z3|apalache|tlc)\b`)
+	for _, f := range scan(t) {
+		if f.test || f.pkg == "internal/formal" {
+			continue
+		}
+		src, err := os.ReadFile(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range toolWord.FindAllString(string(src), -1) {
+			t.Errorf("%s names the tool %q: only internal/formal may", f.path, word)
 		}
 	}
 }

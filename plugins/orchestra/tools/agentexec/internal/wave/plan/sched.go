@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"path"
 	"sort"
 	"strings"
 )
@@ -16,7 +17,8 @@ func (s Status) of(id string) string {
 	return "pending"
 }
 
-// Stem is the literal path prefix before the first glob wildcard segment.
+// Stem is the literal path prefix before the first glob wildcard segment,
+// without the "//", "." and ".." parts that would hide an overlap.
 func Stem(pattern string) string {
 	pattern = strings.TrimPrefix(pattern, "./")
 	pattern = strings.TrimSuffix(pattern, "/")
@@ -27,7 +29,10 @@ func Stem(pattern string) string {
 		}
 		kept = append(kept, part)
 	}
-	return strings.Join(kept, "/")
+	if stem := path.Clean(strings.Join(kept, "/")); stem != "." {
+		return stem
+	}
+	return ""
 }
 
 func stemOverlap(a, b string) bool {
@@ -240,26 +245,6 @@ func overlapsAny(files []string, others [][]string) bool {
 		}
 	}
 	return false
-}
-
-// Summary counts packages per status (every enum value present, a blocked
-// dependent counted as "blocked"), plus "total" and "runnable".
-func Summary(p *Plan, st Status) map[string]int {
-	counts := map[string]int{}
-	for _, s := range Statuses {
-		counts[s] = 0
-	}
-	blocked := Blocked(p, st)
-	for _, pkg := range p.Packages {
-		s := st.of(pkg.ID)
-		if _, isBlocked := blocked[pkg.ID]; isBlocked && s != "failed" && s != "needs" {
-			s = "blocked"
-		}
-		counts[s]++
-	}
-	counts["total"] = len(p.Packages)
-	counts["runnable"] = len(Select(p, st, 1<<30))
-	return counts
 }
 
 // TopoOrder is a deterministic topological order; ties break by plan order.

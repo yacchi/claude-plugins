@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,9 +13,12 @@ import (
 	"time"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/checks"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/integrate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/verify"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
@@ -36,16 +41,21 @@ type fixupPkg struct {
 
 func (r *runner) fixupsPath() string { return filepath.Join(r.stateDir, "fixups.json") }
 
-func loadFixups(path string) fixupFile {
+// loadFixups reads fixups.json; a file that is there but cannot be read is an
+// error, because its packages would drop out of the run without a word.
+func loadFixups(path string) (fixupFile, error) {
 	f := fixupFile{rounds: 0, next: 1}
-	data, err := os.ReadFile(path)
+	data, err := fsutil.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
 	if err != nil {
-		return f
+		return f, err
 	}
 	doc, err := fsutil.DecodeJSON(data)
 	obj, ok := doc.(map[string]any)
 	if err != nil || !ok {
-		return f
+		return f, fmt.Errorf("%s holds the run's fix-up packages and is damaged; repair it, or start over with a new state directory", path)
 	}
 	if n, ok := objGet(obj, "rounds").(int64); ok && n >= 0 {
 		f.rounds = int(n)
@@ -77,7 +87,7 @@ func loadFixups(path string) fixupFile {
 		}
 		f.packages = append(f.packages, fixupPkg{pkg: pkg, raw: po})
 	}
-	return f
+	return f, nil
 }
 
 func (r *runner) saveFixups() {
@@ -91,7 +101,10 @@ func (r *runner) saveFixups() {
 		"packages": pkgs,
 	})
 	if err == nil {
-		_ = writeFileAtomic(r.fixupsPath(), append(b, '\n'))
+		err = fsutil.AtomicWriteFile(r.fixupsPath(), append(b, '\n'), 0o644)
+	}
+	if err != nil {
+		r.fail(err)
 	}
 }
 
@@ -99,13 +112,14 @@ type failure struct{ name, excerpt string }
 
 // finalChecks runs the full checks on the integration tree: every check
 // item without `fast: true` over the files changed since the base, then
-// --full. ok is false when nothing is configured or the environment failed
-// (the run stopped).
+// --full, then the spec checks that are ready. ok is false when nothing is
+// configured or the environment failed (the run stopped).
 func (r *runner) finalChecks() ([]failure, bool) {
 	c := r.checksConfig()
 	items := c.itemsWhere(false)
 	full := r.opts.Full
-	if len(items) == 0 && full == "" {
+	specs := r.readySpecChecks()
+	if len(items) == 0 && full == "" && len(specs) == 0 {
 		return nil, false
 	}
 	fullLock.Lock()
@@ -123,8 +137,8 @@ func (r *runner) finalChecks() ([]failure, bool) {
 	var failures []failure
 	if len(items) > 0 {
 		var files []string
-		if out, err := gitRun(r.intPath, "diff", "--name-only", r.base+"..HEAD"); err == nil {
-			files = nonBlank(splitLines(out))
+		if paths, err := gitx.Paths(r.intPath, "diff", "--name-only", "--no-renames", r.base+"..HEAD"); err == nil {
+			files = paths
 		}
 		results := checks.Run(r.intPath, items, checks.Options{
 			Files: files, SlotDir: c.slotDir, MaxParallel: c.maxParallel, RunAll: true,
@@ -142,7 +156,13 @@ func (r *runner) finalChecks() ([]failure, bool) {
 			failures = append(failures, failure{"full", res.Excerpt})
 		}
 	}
+	spec := r.runSpecChecks(specs)
+	failures = append(failures, spec.failures...)
 	r.cleanIntegration("full")
+	if spec.environment != "" {
+		r.specEnvironment(spec.environment)
+		return nil, false
+	}
 	status := "pass"
 	if len(failures) > 0 {
 		status = "fail"
@@ -161,22 +181,46 @@ type integratedEntry struct {
 	files []string
 }
 
+type namedCommit struct {
+	subject string
+	files   []string
+}
+
+// namedCommits reads `git log -z --format=%x00%s --name-only`. Every field
+// ends with a NUL, so an empty one, which no path is, comes before each
+// subject; git puts a newline before a commit's first path.
+func namedCommits(out string) []namedCommit {
+	var commits []namedCommit
+	subject := false
+	for _, field := range strings.Split(out, "\x00") {
+		switch {
+		case subject:
+			commits = append(commits, namedCommit{subject: field})
+			subject = false
+		case field == "":
+			subject = true
+		case len(commits) > 0:
+			c := &commits[len(commits)-1]
+			if len(c.files) == 0 {
+				field = strings.TrimPrefix(field, "\n")
+			}
+			c.files = append(c.files, field)
+		}
+	}
+	return commits
+}
+
 // integratedFiles is (pid, files) for every integrate commit since the
 // base, oldest first; a later `orchestra revert` drops the package's entry.
 func (r *runner) integratedFiles() []integratedEntry {
-	out, err := gitRun(r.intPath, "log", "--reverse", "--format=%x00%s", "--name-only", r.base+"..HEAD")
+	out, err := gitRun(r.intPath, "log", "-z", "--reverse", "--format=%x00%s", "--name-only", "--no-renames", r.base+"..HEAD")
 	if err != nil {
 		return nil
 	}
 	byTask := r.taskMap()
 	var entries []integratedEntry
-	blocks := strings.Split(out, "\x00")
-	for _, block := range blocks[1:] {
-		lines := nonBlank(splitLines(block))
-		if len(lines) == 0 {
-			continue
-		}
-		subject, files := lines[0], lines[1:]
+	for _, c := range namedCommits(out) {
+		subject, files := c.subject, c.files
 		if task, ok := strings.CutPrefix(subject, "orchestra integrate "); ok {
 			if pid, ok := byTask[task]; ok {
 				entries = append(entries, integratedEntry{pid, files})
@@ -249,7 +293,7 @@ func (r *runner) owner(path string, integrated []integratedEntry) string {
 	}
 	for i := len(integrated) - 1; i >= 0; i-- {
 		for _, glob := range r.pkg(integrated[i].pid).FilesOwned {
-			if checks.GlobMatch(glob, path) {
+			if plan.Owns(glob, path) {
 				return integrated[i].pid
 			}
 		}
@@ -316,6 +360,10 @@ func (r *runner) makeFixups(failures []failure, round int) []string {
 		lines := []string{fmt.Sprintf("# Fix-up %s (convergence round %d)", fid, round), "",
 			"Every package is integrated, but these full checks are red on the " +
 				"integration tree. Make them pass; stay inside files_owned; do not commit.", ""}
+		if frozen := frozenFiles(r.plan); len(frozen) > 0 {
+			lines = append(lines, "Frozen files stay as they are: "+strings.Join(frozen, ", ")+
+				". A wrong frozen spec is answered with ESCALATE, never by an edit.", "")
+		}
 		for _, f := range g.failures {
 			lines = append(lines, "## "+f.name, "", checks.FailureExcerpt(f.excerpt), "")
 		}
@@ -368,7 +416,7 @@ func (r *runner) makeFixups(failures []failure, round int) []string {
 	r.fixups.rounds = round
 	r.saveFixups()
 	for _, fid := range created {
-		_ = r.store.SetStatus(fid, "pending", fmt.Sprintf("convergence round %d", round), nil)
+		r.put(fid, "pending", fmt.Sprintf("convergence round %d", round), nil)
 	}
 	return created
 }
@@ -428,32 +476,174 @@ func (r *runner) pickUpHandedBack() bool {
 	return r.stopped() || !maps.Equal(before, r.statusView())
 }
 
-// statusView is every package's stored status, read from the store now.
+// statusView is every package's stored status, read from the store now; empty
+// when the state cannot be read, which ends the run.
 func (r *runner) statusView() plan.Status {
 	view := plan.Status{}
-	for id, ps := range r.store.Snapshot().Packages {
+	st, _ := r.load()
+	for id, ps := range st.Packages {
 		view[id] = ps.Status
 	}
 	return view
 }
 
-// hasHandedBack is whether schedule() would pick up a package now: one to
-// verify (or integrate), one awaiting its interactive session, or a
-// pending one whose dependencies are integrated. Packages in needs are not.
+// hasHandedBack is whether schedule() would pick up a package now, or
+// integrate one that is ready. Packages in needs are not.
 func (r *runner) hasHandedBack() bool {
-	st := r.store.Snapshot()
-	view := r.statusView()
-	for _, pkg := range r.plan.Packages {
-		ps := st.Packages[pkg.ID]
-		if ps == nil {
-			continue
-		}
-		if ps.Status == "verifying" || ps.Status == "ready" {
-			return true
-		}
-		if ps.Status == "implementing" && ps.Detail == "await-orca" && r.hostSession(pkg.ID) != nil {
-			return true
+	l, ok := r.lookAt(nil)
+	return ok && (l.ready || len(plan.Select(r.plan, l.view, unboundedWidth)) > 0)
+}
+
+// --- spec checks ------------------------------------------------------------------------
+
+// specCheckUsers is the packages that name a property the check establishes.
+func (r *runner) specCheckUsers(c plan.SpecCheck) []string {
+	props := map[string]bool{}
+	for _, prop := range r.plan.Properties {
+		for _, ev := range prop.By {
+			if ev.Check == c.ID {
+				props[prop.ID] = true
+			}
 		}
 	}
-	return len(plan.Select(r.plan, view, unboundedWidth)) > 0
+	var out []string
+	for _, pkg := range r.plan.Packages {
+		for _, pid := range pkg.Properties {
+			if props[pid] {
+				out = append(out, pkg.ID)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// readySpecChecks is the plan's spec checks that run now: those with a command
+// and a package using them, once every package using them is integrated. A
+// check that is not ready is recorded as a verify-skip event, each time.
+func (r *runner) readySpecChecks() []plan.SpecCheck {
+	view := r.statusView()
+	var ready []plan.SpecCheck
+	for _, c := range r.plan.SpecChecks {
+		if c.Run == "" {
+			continue
+		}
+		users := r.specCheckUsers(c)
+		if len(users) == 0 {
+			continue
+		}
+		var waiting []string
+		for _, pid := range users {
+			if view[pid] != "integrated" {
+				waiting = append(waiting, pid)
+			}
+		}
+		if len(waiting) > 0 {
+			r.event("verify-skip", "", "spec check "+c.ID+" not run: not integrated: "+strings.Join(waiting, ", "))
+			continue
+		}
+		ready = append(ready, c)
+	}
+	return ready
+}
+
+// allIntegrated is whether every package of the plan is integrated now.
+func (r *runner) allIntegrated() bool {
+	view := r.statusView()
+	for _, pkg := range r.plan.Packages {
+		if view[pkg.ID] != "integrated" {
+			return false
+		}
+	}
+	return true
+}
+
+// specRound is what one run of the spec checks found: the checks that did
+// not pass, and the excerpt of those that could not run at all ("" if none).
+type specRound struct {
+	failures    []failure
+	environment string
+}
+
+// runSpecChecks runs the checks in plan order in the integration tree and
+// records every result as a verify event. A check with a result that did not
+// pass is one failure named verify:<id>. Called with fullLock and intLock held.
+func (r *runner) runSpecChecks(checks []plan.SpecCheck) specRound {
+	var out specRound
+	var environment []string
+	for _, c := range checks {
+		results := verify.Implementation(r.intPath, r.plan, c)
+		var failed, notRun bool
+		for _, res := range results {
+			if line, err := fsutil.MarshalJSON(res); err == nil {
+				r.event("verify", "", string(line))
+			}
+			failed = failed || !res.Passed()
+			notRun = notRun || res.Outcome == formal.NotRun
+		}
+		if failed {
+			out.failures = append(out.failures, failure{"verify:" + c.ID, verify.Excerpt(results)})
+		}
+		if notRun {
+			environment = append(environment, verify.Excerpt(results))
+		}
+	}
+	out.environment = strings.Join(environment, "\n")
+	return out
+}
+
+// specEnvironment ends the run because a spec check could not run. That is
+// the environment's failure, not a defect a fix-up package could repair.
+func (r *runner) specEnvironment(excerpt string) {
+	r.need("", "environment", "spec checks: could not run\n"+excerpt)
+	r.emit("environment", "", map[string]any{"sha": nullable(r.intHead()), "excerpt": excerpt})
+	r.stop("environment: spec checks could not run")
+}
+
+// gatedSpecChecks runs the ready spec checks once the gated loop is through,
+// when every package is integrated. A red check is a need for the instructor
+// and stops the run.
+func (r *runner) gatedSpecChecks() {
+	ready := r.readySpecChecks()
+	if len(ready) == 0 || r.stopped() || r.isUnavailable() || !r.allIntegrated() {
+		return
+	}
+	if state.StopRequested(r.statePath) {
+		r.stop("stop requested")
+		return
+	}
+	fullLock.Lock()
+	defer fullLock.Unlock()
+	trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
+	defer r.intLock.Unlock()
+	if f := r.ensureFailure(r.intPath); f != nil {
+		r.need("", "environment", "spec checks: ensure failed\n"+f.excerpt)
+		r.emit("environment", "", map[string]any{"sha": nullable(r.intHead()), "excerpt": f.excerpt})
+		r.stop("environment: ensure failed before the spec checks")
+		return
+	}
+	round := r.runSpecChecks(ready)
+	r.cleanIntegration("spec-checks")
+	if round.environment != "" {
+		r.specEnvironment(round.environment)
+		return
+	}
+	if len(round.failures) == 0 {
+		return
+	}
+	parts := make([]string, len(round.failures))
+	for i, f := range round.failures {
+		parts[i] = fmt.Sprintf("## %s\n%s", f.name, f.excerpt)
+	}
+	r.need("", "post-integration", "spec checks red:\n"+strings.Join(parts, "\n\n"))
+	r.stop("spec checks red")
+}
+
+// frozenFiles is every frozen file of the plan's spec checks, in plan order.
+func frozenFiles(p *plan.Plan) []string {
+	var out []string
+	for _, c := range p.SpecChecks {
+		out = append(out, c.Files...)
+	}
+	return out
 }

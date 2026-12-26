@@ -22,15 +22,18 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/ledger"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/planning"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/runner"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
 
-const waveMarkUsage = "usage: agent-exec wave mark --state STATE --pkg ID --status ready|pending|failed\n" +
+const waveMarkUsage = "usage: agent-exec wave mark --state STATE --pkg ID --status ready|pending|failed [--detail TEXT]\n" +
+	"                  or --state STATE --pkg ID --widen GLOB[,GLOB...] [--detail TEXT]\n" +
+	"                  or --state STATE --recheck ID[,ID...] [--detail TEXT]\n" +
 	"                  or --state STATE --await ID\n" +
-	"                  [--widen GLOB[,GLOB...]] | --recheck ID[,ID...]\n" +
-	"                  (ready enters self-verifying; pending|failed are terminal handoffs)\n" +
-	"                  [--detail TEXT] | --clear-environment\n"
+	"                  or --state STATE --clear-environment\n" +
+	"                  (ready enters self-verifying; pending|failed are terminal handoffs;\n" +
+	"                  a GLOB is relative to the repository root, without braces)\n"
 
 // newWaveCmd is the wave group.
 func newWaveCmd() *cobra.Command {
@@ -153,6 +156,9 @@ func addWaveRunCommands(parent *cobra.Command) {
 				return err
 			}
 		}
+		if err := waveRunFreezeCheck(cmd.OutOrStdout(), o, runFormat.is("text")); err != nil {
+			return err
+		}
 		if err := waveRunPreflight(cmd.OutOrStdout(), o.Repo, o.Uncommitted, runFormat.is("text")); err != nil {
 			return err
 		}
@@ -206,6 +212,36 @@ func waveRunRepoCheck(out io.Writer, planPath string, text bool) error {
 		reason = fmt.Sprintf("the plan was made for %s (plan next --repo), but the working directory is in %s; run wave run again with --repo %s", st.Repo, root, st.Repo)
 	}
 	rep := runner.Report{Status: "error", Kind: "repo", Reason: &reason}
+	if err := writeResult(out, text, rep, func() string { return runner.FormatText(rep) }); err != nil {
+		return err
+	}
+	return &ExitError{Code: runner.ExitCode(rep)}
+}
+
+// waveRunFreezeCheck refuses a start whose plan has spec checks that are not
+// frozen, whose frozen spec changed since it was verified, or whose checks passed
+// on other code than this start gives the packages: they would be built on a
+// spec that no check has established there. A refusal creates no tree, request
+// workspace or state directory. A plan that
+// does not load, or a directory outside any repository, is left to the runner
+// to report.
+func waveRunFreezeCheck(out io.Writer, o runner.Options, text bool) error {
+	p, err := plan.Load(o.Plan)
+	if err != nil {
+		return nil
+	}
+	root, ok := gitx.RepoRoot(o.Repo)
+	if !ok {
+		return nil
+	}
+	reason, err := planning.WaveProblem(o.Plan, root, o.Into, o.Uncommitted, p)
+	if err != nil {
+		return exitf(1, "wave run: %s", err)
+	}
+	if reason == "" {
+		return nil
+	}
+	rep := runner.Report{Status: "error", Kind: "freeze", Reason: &reason}
 	if err := writeResult(out, text, rep, func() string { return runner.FormatText(rep) }); err != nil {
 		return err
 	}
@@ -354,7 +390,7 @@ func newWaveMarkCmd() *cobra.Command {
 	fl.StringVar(&o.Pkg, "pkg", "", "package id")
 	fl.StringVar(&o.Status, "status", "", "ready|pending|failed")
 	fl.StringVar(&o.Detail, "detail", "", "note")
-	fl.StringVar(&widen, "widen", "", "comma-separated globs to widen the package's files_owned by")
+	fl.StringVar(&widen, "widen", "", "comma-separated globs, relative to the repository root, to widen the package's files_owned by")
 	fl.StringVar(&recheck, "recheck", "", "comma-separated packages to send back to self-verify")
 	fl.StringVar(&o.Await, "await", "", "package whose interactive session to wait for")
 	fl.BoolVar(&o.ClearEnvironment, "clear-environment", false, "clear the wave-level environment need")
@@ -366,13 +402,8 @@ func newWaveMarkCmd() *cobra.Command {
 			if !changed(name) {
 				return nil
 			}
-			list := []string{}
-			for _, item := range strings.Split(v, ",") {
-				if item != "" {
-					list = append(list, item)
-				}
-			}
-			return list
+			// One comma may end the list; any other empty entry is refused.
+			return strings.Split(strings.TrimSuffix(v, ","), ",")
 		}
 		o.Widen, o.Recheck = split("widen", widen), split("recheck", recheck)
 		usage := func() error {
@@ -393,8 +424,15 @@ func newWaveMarkCmd() *cobra.Command {
 			if o.Await == "" {
 				return exitf(2, "wave mark: --await needs a package id")
 			}
-		case (o.Pkg == "" && len(o.Recheck) == 0) || (o.Status == "" && o.Widen == nil && o.Recheck == nil):
+		case o.Recheck != nil:
+			// Only one of them would be stored.
+			if o.Pkg != "" || o.Status != "" || o.Widen != nil {
+				return usage()
+			}
+		case o.Pkg == "" || (o.Status == "" && o.Widen == nil):
 			return usage()
+		case o.Widen != nil && o.Status != "" && o.Status != "pending":
+			return exitf(2, "wave mark: --widen hands the package back as pending; leave --status out")
 		}
 		if changed("status") && o.Status != "ready" && o.Status != "pending" && o.Status != "failed" {
 			return exitf(2, "wave mark: --status must be ready|pending|failed")

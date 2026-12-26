@@ -4,7 +4,7 @@
 // indent=2 with sorted keys.
 package state
 
-import ()
+import "github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 
 // Package statuses in display order.
 var Statuses = []string{
@@ -16,13 +16,46 @@ var Statuses = []string{
 var NeedKinds = []string{
 	"escalate", "conflict", "post-integration", "self-verify", "delegate", "dispatch-error",
 	"empty-after-refresh", "scope", "environment", "permission", "runaway", "network", "oversized",
-	"integrate", "login", "merge", "land",
+	"integrate", "login", "merge", "land", "frozen",
 }
 
 var inFlight = map[string]bool{"implementing": true, "verifying": true, "fixing": true, "ready": true}
 
 // InFlight reports whether a status counts as in flight.
 func InFlight(status string) bool { return inFlight[status] }
+
+// Runs is whether a wave run has the package in hand and so keeps everyone else
+// off its files. The job of a run that is gone is over.
+func (p *Package) Runs() bool {
+	if p.Job == nil {
+		return InFlight(p.Status)
+	}
+	return *p.Job > 0 && fsutil.PIDAlive(*p.Job)
+}
+
+// Waits is whether the package was handed back with its work and nothing has
+// taken it up yet. Its status looks as if it were in flight.
+func (p *Package) Waits() bool { return p.Job != nil && *p.Job == 0 && InFlight(p.Status) }
+
+// ChosenBy is the status a choice of what starts goes by: whatever waits is
+// pending, and what runs is in flight, whatever a mark made of its status.
+func (p *Package) ChosenBy() string {
+	switch {
+	case p.Waits():
+		return "pending"
+	case p.Job != nil && p.Runs() && !InFlight(p.Status):
+		return "implementing"
+	}
+	return p.Status
+}
+
+// HandBack gives the package to the next choice: nothing works on it.
+func (p *Package) HandBack() {
+	p.Job = nil
+	if InFlight(p.Status) {
+		p.Job = new(int)
+	}
+}
 
 // Package is one package's entry in state.json.
 type Package struct {
@@ -36,7 +69,12 @@ type Package struct {
 	Commit         *string
 	Detail         string
 	NetworkDenials []any // [{host, port}, ...]; absent when nil
-	Extra          map[string]any
+	// Job is the pid of the `wave run` that has the package in hand: from the
+	// choice until its work is integrated or the package is given back, also when
+	// a mark changes its status meanwhile. 0: handed back, it waits for the next
+	// choice. Nil: its status says it all.
+	Job   *int
+	Extra map[string]any
 }
 
 // Integration is the integration worktree record.
@@ -127,6 +165,10 @@ func (s *State) clone() State {
 			c.NetworkDenials = cloneValue(p.NetworkDenials).([]any)
 		}
 		c.Extra = cloneMap(p.Extra)
+		if p.Job != nil {
+			job := *p.Job
+			c.Job = &job
+		}
 		out.Packages[id] = &c
 	}
 	out.Needs = append([]Need(nil), s.Needs...)

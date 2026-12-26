@@ -36,12 +36,15 @@ func nextTestConfig(concurrent int) *config.Resolved {
 }
 
 // nextPkg is one skeleton package the tests build. A nil interfaces list is
-// ["i"], a nil files list is [id+".go"].
+// ["i"], a nil files list is [id+".go"]. A bare package has neither properties
+// nor existing_checks.
 type nextPkg struct {
 	id, cls    string
 	interfaces []string
 	files      []string
 	dependsOn  []string
+	properties []string
+	bare       bool
 }
 
 // nextGroup is n packages of one class named prefix1..prefixn.
@@ -74,11 +77,18 @@ func nextPlanOf(t *testing.T, pkgs ...nextPkg) string {
 		if deps == nil {
 			deps = []string{}
 		}
-		entries = append(entries, map[string]any{
+		entry := map[string]any{
 			"id": p.id, "spec": "specs/" + p.id + ".md", "cls": p.cls, "brief": "b", "risks": []string{},
 			"depends_on": deps, "est_seconds": 60, "files_owned": files,
 			"verification": "go test ./" + p.id + "/...", "interfaces": ifaces,
-		})
+		}
+		switch {
+		case p.properties != nil:
+			entry["properties"] = p.properties
+		case !p.bare:
+			entry["existing_checks"] = "the repo's tests are enough"
+		}
+		entries = append(entries, entry)
 	}
 	data, err := json.Marshal(map[string]any{
 		"interfaces": []map[string]string{{"id": "i", "path": "i.txt"}},
@@ -698,5 +708,18 @@ func TestNextOldDonePlanStaysDone(t *testing.T) {
 	step, st := nextRun(t, cfg, planPath, NextInput{}, nextNow)
 	if step.Step != "done" || st.Integration != nil {
 		t.Fatalf("old done plan = %s with integration %+v, want done and no integrator", step.Step, st.Integration)
+	}
+}
+
+// TestEntryHashOldPackageUnchanged pins the hash of a package that has no
+// verification keys: a spec written before this version stays current.
+func TestEntryHashOldPackageUnchanged(t *testing.T) {
+	p, err := plan.LoadSkeleton(nextPlanOf(t, nextPkg{id: "a", cls: "light", bare: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "ad3f115d6aa7456d69a28afcb170610cd1019377e0a33e69fed97a62ee8bf387"
+	if got := EntryHash(p, p.Packages[0]); got != want {
+		t.Fatalf("EntryHash = %s, want %s", got, want)
 	}
 }

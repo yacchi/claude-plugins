@@ -100,6 +100,19 @@ func Compute(statePath string, st *state.State, now float64, cost CostFunc) Prog
 	if st.Plan != "" {
 		p, _ = plan.Load(st.Plan)
 	}
+	if p != nil {
+		// The runner chooses by the ownership as the checkout spells it, widened, so
+		// the forecast does too.
+		if in := st.Integration.Path; in != nil {
+			p.InRepo(*in)
+		}
+		// An unreadable file ends the run; until then the plan's own is shown.
+		more, _ := state.ReadOverrides(statePath)
+		for i := range p.Packages {
+			pkg := &p.Packages[i]
+			pkg.FilesOwned = slices.Concat(pkg.FilesOwned, more[pkg.ID])
+		}
+	}
 	rec, hasRec := ReadRecord(statePath)
 	in := inputs{
 		plan: p, state: st, events: state.ReadEvents(statePath, -1), now: now,
@@ -244,7 +257,7 @@ func build(in inputs) Progress {
 	}
 	statuses := plan.Status{}
 	for id, ps := range st.Packages {
-		statuses[id] = ps.Status
+		statuses[id] = ps.ChosenBy()
 	}
 	var blocked map[string]string
 	if in.plan != nil {
@@ -266,15 +279,15 @@ func build(in inputs) Progress {
 			recent = append(recent, Recent{ID: id, At: ps.Since})
 		case ps.Status == "blocked":
 			pr.Blocked++
-		case ps.Status == "pending":
+		case statuses[id] == "pending":
 			if _, b := blocked[id]; b {
 				pr.Blocked++
 			} else {
 				pr.Pending++
 			}
-		case state.InFlight(ps.Status) && gone:
+		case state.InFlight(statuses[id]) && (gone || !ps.Runs()):
 			pr.Interrupted = append(pr.Interrupted, Interrupted{ID: id, Phase: phase(id, ps, log), Since: ps.Since})
-		case state.InFlight(ps.Status):
+		case state.InFlight(statuses[id]):
 			r := Running{ID: id, Executor: ps.Executor, Phase: phase(id, ps, log)}
 			if pkg, ok := pkgOf(id); ok {
 				r.Cls = ptr(pkg.Cls)
@@ -332,9 +345,9 @@ func build(in inputs) Progress {
 
 // phase is what an in-flight package is doing: its status, a ready one
 // integrating only while an integrate call names it, an Orca/herdr session
-// awaited after a dialog waiting.
+// awaited after a dialog waiting. One that a mark set to pending still runs.
 func phase(id string, ps *state.Package, log eventLog) string {
-	switch ps.Status {
+	switch ps.ChosenBy() {
 	case "implementing":
 		if ps.Detail == "await-orca" {
 			return "waiting"
@@ -395,7 +408,9 @@ func forecast(p *plan.Plan, st *state.State, started map[string]float64, now flo
 		est[pkg.ID] = pkg.EstSeconds
 		status := "pending"
 		if ps := st.Packages[pkg.ID]; ps != nil {
-			status = ps.Status
+			if status = ps.ChosenBy(); state.InFlight(status) && !ps.Runs() {
+				status = "pending" // its run is gone
+			}
 		}
 		switch {
 		case status == "integrated" || status == "failed":

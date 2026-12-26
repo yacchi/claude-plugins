@@ -98,3 +98,35 @@ func TestWaveMarkSaysWhenTheRunnerIsGone(t *testing.T) {
 		t.Errorf("unknown package: exit %d", code)
 	}
 }
+
+// Success is answered only for what is stored: a list with an empty entry, a
+// brace the shell did not expand and flags of which one would be dropped fail.
+func TestWaveMarkRefusesWhatItWouldDrop(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(statePath, []byte(markState), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--pkg", "B", "--widen", ""},
+		{"--pkg", "B", "--widen", ","},
+		{"--pkg", "B", "--widen", "a,,b"},
+		{"--pkg", "B", "--widen", "src/{a,b}/*.go"},
+		{"--pkg", "B", "--widen", "a", "--status", "failed"},
+		{"--pkg", "B", "--widen", "a", "--recheck", "B"},
+		{"--pkg", "B", "--status", "failed", "--recheck", "B"},
+		{"--pkg", "B", "--recheck", ""},
+		{"--recheck", ""},
+	} {
+		if res, code := runWaveMark(t, append([]string{"--state", statePath}, args...)...); code != 2 {
+			t.Errorf("%q: exit %d, %v", args, code, res)
+		}
+	}
+	if raw, _ := os.ReadFile(statePath); string(raw) != markState {
+		t.Error("a refused mark changed the state")
+	}
+	res, code := runWaveMark(t, "--state", statePath, "--pkg", "B", "--status", "pending", "--widen", "./a//x,b/,")
+	if got := fmt.Sprint(res["widen"]); code != 0 || got != "[a/x b/]" {
+		t.Errorf("widen: exit %d, stored %s", code, got)
+	}
+}

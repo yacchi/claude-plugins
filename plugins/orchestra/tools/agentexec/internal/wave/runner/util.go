@@ -67,10 +67,20 @@ func (r *runner) notify(kind string, payload map[string]any) {
 	}()
 }
 
-// need records a need ("" pid: wave-level) and notifies.
+// need records a need ("" pid: wave-level) and notifies. A package that a
+// `wave mark` moved since its job last wrote needs nobody: the mark already
+// said how it goes on.
 func (r *runner) need(pid, kind, detail string) {
-	if err := r.store.AddNeed(pid, kind, detail); err != nil {
+	ok, err := r.store.MoveToNeed(pid, r.jobStatus(pid), kind, detail)
+	if err != nil {
 		fmt.Fprintf(r.stderr, "agent-exec: wave: could not record need %s for %s: %v\n", kind, pid, err)
+		r.fail(err)
+	} else if !ok {
+		r.emit("mark-kept", pid, map[string]any{"instead_of": "needs", "kind": kind, "detail": firstLine(detail)})
+		return
+	}
+	if pid != "" {
+		r.setJobStatus(pid, "needs")
 	}
 	r.notify("need", map[string]any{
 		"event":  "need",
@@ -114,7 +124,7 @@ func (r *runner) stopCheck() string {
 		r.mu.Unlock()
 		return reason
 	}
-	waves, started := r.waves, r.started
+	waves := r.waves
 	r.mu.Unlock()
 	switch {
 	case state.StopRequested(r.statePath):
@@ -123,10 +133,20 @@ func (r *runner) stopCheck() string {
 		return "stop-at reached"
 	case r.opts.MaxWaves != nil && waves >= *r.opts.MaxWaves:
 		return "max waves reached"
-	case r.opts.MaxPackages != nil && started >= *r.opts.MaxPackages:
-		return "max packages reached"
 	}
 	return ""
+}
+
+// startCheck is why no further package may be dispatched ("" = carry on).
+// What is handed back with its work costs no dispatch and may still go on.
+func (r *runner) startCheck() string {
+	r.mu.Lock()
+	started := r.started
+	r.mu.Unlock()
+	if r.opts.MaxPackages != nil && started >= *r.opts.MaxPackages {
+		return "max packages reached"
+	}
+	return r.budgetCheck()
 }
 
 // --- git -----------------------------------------------------------------------
@@ -299,8 +319,8 @@ func asList(v any) []any {
 	return nil
 }
 
-// word is \w for Unicode: letters, digits, _.
-const word = `\p{L}\p{N}_`
+// word is \w for Unicode: letters with their marks, digits, _.
+const word = `\p{L}\p{M}\p{N}_`
 
 var (
 	pathChars = regexp.MustCompile(`^[` + word + `@.+*?\[\]/-]+$`)

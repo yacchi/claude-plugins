@@ -114,11 +114,15 @@ func (r *runner) commitFor(task, since string) *string {
 // "refused" is per task like "conflicted": an oversized package becomes a
 // need, the rest integrate.
 func (r *runner) integrateReady() int {
-	st := r.store.Snapshot()
+	st, ok := r.load()
+	if !ok {
+		return 0
+	}
 	var ready []string
 	for _, pkg := range r.plan.Packages {
 		if p := st.Packages[pkg.ID]; p != nil && p.Status == "ready" {
 			ready = append(ready, pkg.ID)
+			r.setJobStatus(pkg.ID, "ready")
 		}
 	}
 	if len(ready) == 0 {
@@ -179,14 +183,19 @@ func (r *runner) integrateReady() int {
 				r.integrateNeed(pid, "integrate reported applied, but no `orchestra integrate` commit landed")
 				continue
 			}
-			_ = r.store.SetStatus(pid, "integrated", note, func(p *state.Package) { p.Commit = commit })
 			integrated++
-			r.hostClose(pid)
+			if r.move(pid, "integrated", note, func(p *state.Package) { p.Commit = commit }) {
+				r.hostClose(pid)
+			} else {
+				// Handed back meanwhile: it starts again on top of this commit.
+				_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Commit = commit })
+			}
 		case "commit-failed":
 			r.integrateNeed(pid, entry.Reason)
 		case "empty":
-			_ = r.store.SetStatus(pid, "integrated", "changed nothing", nil)
-			r.hostClose(pid)
+			if r.move(pid, "integrated", "changed nothing", nil) {
+				r.hostClose(pid)
+			}
 		case "conflicted":
 			files := []any{}
 			for _, c := range entry.Conflicts {
@@ -258,16 +267,8 @@ func (r *runner) recordGreen(sha string) {
 	}
 	b, err := fsutil.MarshalJSON(map[string]any{"sha": sha, "at": r.clock()})
 	if err == nil {
-		_ = writeFileAtomic(r.greenFile(), append(b, '\n'))
+		_ = fsutil.AtomicWriteFile(r.greenFile(), append(b, '\n'), 0o644)
 	}
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // greenTree checks the green SHA out in a separate worktree (created once,
@@ -373,7 +374,11 @@ func (r *runner) waitForReset() bool {
 	}
 	r.emit("resume-wait", "", map[string]any{"until": until, "reason": "executor unavailable"})
 	for r.clock() < until {
-		if reason := r.stopCheck(); reason != "" {
+		reason := r.stopCheck()
+		if reason == "" {
+			reason = r.startCheck()
+		}
+		if reason != "" {
 			r.stop(reason)
 			return false
 		}
@@ -516,7 +521,7 @@ func (r *runner) postFullRevert(pid, excerpt string) bool {
 		r.need(pid, "post-integration", excerpt)
 		return false
 	}
-	_ = r.store.SetStatus(pid, "pending", postFullDetail, func(p *state.Package) { p.Commit = nil })
+	r.put(pid, "pending", postFullDetail, func(p *state.Package) { p.Commit = nil })
 	return true
 }
 
@@ -567,16 +572,28 @@ func (r *runner) fullBisect() []string {
 		}
 		return nil
 	}
-	var reset []string
+	var reset, reverted []string
 	for _, rv := range res.Reverted {
-		if pid, ok := byTask[rv.Task]; ok && r.postFullRevert(pid, rv.Excerpt) {
+		pid, ok := byTask[rv.Task]
+		if !ok {
+			continue
+		}
+		reverted = append(reverted, pid)
+		if r.postFullRevert(pid, rv.Excerpt) {
 			reset = append(reset, pid)
 		}
 	}
-	if res.Verify.Status == "pass" {
-		r.fullGreen()
-	} else {
+	changed := r.takeBackBuiltOn(reverted)
+	switch {
+	case res.Verify.Status != "pass":
 		r.stop("full verification red")
+	case changed:
+		// Nothing has verified the tree without those too.
+		r.mu.Lock()
+		r.integratedSinceFull = max(r.integratedSinceFull, 1)
+		r.mu.Unlock()
+	default:
+		r.fullGreen()
 	}
 	return reset
 }

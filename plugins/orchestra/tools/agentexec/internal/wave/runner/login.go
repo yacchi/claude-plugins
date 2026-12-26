@@ -27,7 +27,11 @@ func (r *runner) loginHeld() (bool, string) {
 	if r.store == nil {
 		return false, ""
 	}
-	for _, n := range r.store.Snapshot().Needs {
+	st, ok := r.load()
+	if !ok {
+		return false, ""
+	}
+	for _, n := range st.Needs {
 		if n.Kind == "login" && n.ID != nil && *n.ID != "" {
 			id := *n.ID
 			return true, "Claude login expired or missing (package " + id + "): run /login, then agent-exec wave mark --state " +

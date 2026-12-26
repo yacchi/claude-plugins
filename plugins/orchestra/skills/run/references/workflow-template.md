@@ -1,6 +1,6 @@
 # Workflow interface (orchestra `run`)
 
-The cost-tiered pipeline is a plugin workflow: `plugins/orchestra/workflows/pipeline.js`, shipped with the plugin. Do not copy its script into a Workflow call. Invoke it by name, and pass only the run's `args`. The script owns every model and effort pin, the size gate, the probe author, the ownership pre-check, the review gates and the run-end cleanup (`SKILL.md` §5 and §7 to §12 say what each does).
+The cost-tiered pipeline is a plugin workflow: `plugins/orchestra/workflows/pipeline.js`, shipped with the plugin. Do not copy its script into a Workflow call. Invoke it by name, and pass only the run's `args`. The script owns every model and effort pin, the size gate, the `agent-exec gate` after each work round, the review and the run-end cleanup (`SKILL.md` §5 and §7 to §12 say what each does).
 
 Contents: §1 Invoking · §2 The args contract · §3 The return value · §4 The relay protocol.
 
@@ -36,28 +36,28 @@ Each task object:
 | `dispatchToken` | yes | Token from `agent-exec dispatch prepare --isolate always --task <id> --run-id <runId>`, minted with the round-1 prompt file after `agent-exec isolate request start --into <runId>` (SKILL.md §5). |
 | `workerPromptFile` | yes | Path to the literal spec, edge cases and verify command for the worker. |
 | `workerPrompt` | yes | The same contract text, inlined. Used in the correction packet when no session can be resumed. |
-| `verifierPrompt` | yes | What the reviewer must re-check and which implementation mistakes to probe for. |
+| `verification` | yes | The exact command the gate runs in the task's tree: the touched packages' tests, never the full suite. |
+| `reviewBrief` | yes | What the reviewer judges: intent, threat assumptions, budget and policies. |
+| `frozen` | no | Paths the round must not change. A trailing `/` is a directory prefix. |
 | `files_owned` | yes | Non-empty array of repo-relative paths the worker may change, its test files included. A trailing `/` is a directory prefix. At most 3 entries. |
 | `est_seconds` | yes | Integer estimate of worker time. At most 300. |
-| `probeDir` | yes, unless `noProbes` | Directory `<probes>/<task id>`, where `<probes>` is the `probes` path that `agent-exec plan dir --id <runId>` prints. Outside every worktree, never under /tmp or $TMPDIR. The probe author writes throwaway tests there. |
-| `allowLarge` | no | Non-empty reason string. Waives the `est_seconds` and `files_owned` limits. Logged and echoed in the task result. |
-| `noProbes` | no | Non-empty reason string. Skips the probe author. Logged. |
+| `allowLarge` | no | Non-empty reason string. Waives the `est_seconds` and `files_owned` limits only, not `verification` or `reviewBrief`. Logged and echoed in the task result. |
 | `workdir` | no | Working directory for the dispatch, when it is a subdirectory of the repo. |
 | `correctionPromptFile` | no | Path that does not exist yet. The script writes the correction packet there on a failed gate. |
 | `correctionTokenFull` | no | Token minted with the worker prompt file, the correction prompt file, `--task <id>`, `--isolate always` and `--run-id <runId>` (the same tree as round 1). Used when round 1 reported no session, or after a class bump. |
 | `correctionTokenDelta` | no | Token minted with the correction prompt file only, and `--run-id <runId>` (the same tree as round 1). Used when round 1 reported a session and the class did not change. |
-| `preimplementedPath` | no | Tree that already holds this task's round-1 work (a lost dispatch result). Round 1 is skipped and the gate starts at review. |
+| `preimplementedPath` | no | Tree that already holds this task's round-1 work (a lost dispatch result). Round 1 is skipped and the task starts at the gate. |
 
 Refusal and size-gate outcomes, both returned without any dispatch:
 
 - `args` missing, `args.runId` missing, or `args.tasks` not an array: `{ error: '<which one>' }`.
-- Any task fails the size gate (a required field missing, `est_seconds` over 300, or more than 3 `files_owned` entries without `allowLarge`): `{ sizeGate: 'failed', violations: [...] }`. Each violation names the task id, its problems and a hint to split the task by file ownership.
+- Any task fails the size gate (a required field missing, `verification` and `reviewBrief` included; `est_seconds` over 300; or more than 3 `files_owned` entries without `allowLarge`): `{ sizeGate: 'failed', violations: [...] }`. Each violation names the task id, its problems and a hint to split the task by file ownership. A task that still carries a key this version removed is a violation too, and nothing is dispatched. The reviewer-mistake prompt is replaced by `reviewBrief` plus tests in the contract, and the two test-directory keys are gone because nothing authors such tests any more.
 
 ## 3. The return value
 
 A run that starts returns `{ results, runEnd }`:
 
-- `results`: one entry per task, in `tasks` order. Each carries `pass`, `rounds`, and `allowLarge` when it was set, plus the verdict fields the review returned.
+- `results`: one entry per task, in `tasks` order. Each is `{id, pass, summary, rounds, reds, optional_hardening, suspicions, feedback?, needsInstructor?, needsPermission?, denials?, missingProperties?, allowLarge?}`. `reds` counts the red gates; `allowLarge` appears when it was set. `suspicions` is a list of `{from: "worker"|"review", text}`, on a PASS too; triage every one.
 - `runEnd`: the text of the cleanup step (the `agent-exec isolate integrate` of the passing tasks into `<runId>`, then `agent-exec run-end --run <runId>`: sweep, cost report and run summary), verbatim. Report cost from its `== usage` section. The passing tasks now sit in integration tree `<runId>`: gate it, then `agent-exec isolate merge --task <runId> -m "<subject>"`; land only on the user's request.
 
 ## 4. The relay protocol

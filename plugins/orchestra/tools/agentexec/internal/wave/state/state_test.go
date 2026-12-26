@@ -167,7 +167,7 @@ func TestNeeds(t *testing.T) {
 	if st.Packages["a"].Status != "needs" || len(st.Needs) != 3 || st.Needs[2].ID != nil {
 		t.Fatalf("needs: %+v", st.Needs)
 	}
-	if err := s.ClearNeed("a"); err != nil {
+	if err := s.Update(func(st *State) error { st.DropNeeds("a"); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	st = s.Snapshot()
@@ -189,7 +189,7 @@ func TestIntegrationWaveStopped(t *testing.T) {
 	if err := s.SetIntegration(Integration{Path: &path, Base: &base}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetWave(4); err != nil {
+	if err := s.Update(func(st *State) error { st.Wave = 4; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MarkStopped("because"); err != nil {
@@ -246,7 +246,7 @@ func TestUnknownFieldsSurviveARewrite(t *testing.T) {
 	if err := os.WriteFile(s.Path, []byte(input), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetWave(2); err != nil {
+	if err := s.Update(func(st *State) error { st.Wave = 2; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(s.Path)
@@ -451,5 +451,39 @@ func TestRenderStatusRunnerGone(t *testing.T) {
 	got := RenderStatus(&st, 1000, RenderOptions{RunnerGone: true})
 	if !strings.Contains(got, "interrupted: 2 (runner gone)") || strings.Contains(got, "in flight") {
 		t.Fatalf("header: %s", got)
+	}
+}
+
+// A writer that left a package somewhere else than it is now changes nothing:
+// a mark moved the package meanwhile.
+func TestMoveLeavesAPackageThatWasMovedMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	mine := &Store{Path: path, Clock: func() float64 { return 1 }, By: "runner"}
+	mark := &Store{Path: path, Clock: func() float64 { return 2 }}
+	if _, err := mine.Init("p", []string{"A"}, "i"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := mine.Move("A", "pending", "implementing", "", nil); !ok || err != nil {
+		t.Fatalf("move from where it is: %v %v", ok, err)
+	}
+	if err := mark.SetStatus("A", "pending", "again", nil); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := mine.Move("A", "implementing", "verifying", "", nil); ok || err != nil {
+		t.Errorf("move after the mark: %v %v", ok, err)
+	}
+	if ok, err := mine.MoveToNeed("A", "implementing", "escalate", "?"); ok || err != nil {
+		t.Errorf("need after the mark: %v %v", ok, err)
+	}
+	st, err := mine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := st.Packages["A"]; p.Status != "pending" || p.Detail != "again" || len(st.Needs) != 0 {
+		t.Errorf("the mark is lost: %+v %v", p, st.Needs)
+	}
+	events := ReadEvents(path, -1)
+	if len(events) != 2 || events[0]["by"] != "runner" || events[1]["by"] != nil {
+		t.Errorf("events %v", events)
 	}
 }

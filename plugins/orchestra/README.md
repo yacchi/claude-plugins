@@ -2,11 +2,11 @@
 
 English | [日本語](README.ja.md)
 
-A Claude Code plugin for **cost-tiered multi-agent orchestration**: an expensive instructor model (e.g. Fable/Opus) decomposes work and writes orchestration scripts, `agent-exec route` picks the cheapest ready implementer for each task (Claude Haiku for light and standard work, with pi as the fallback and for independent-review work), Sonnet reviewers adversarially check the result, and only structured pass/fail verdicts flow back up.
+A Claude Code plugin for **cost-tiered multi-agent orchestration**: an expensive instructor model (e.g. Fable/Opus) decomposes work and writes orchestration scripts, `agent-exec route` picks the cheapest ready implementer for each task (Claude Haiku for light and standard work, with pi as the fallback and for independent-review work), machine gates check the result and one Sonnet review judges what no machine can, and only structured pass/fail verdicts flow back up.
 
 ## Why
 
-Running every step of a task on your most expensive model wastes money on work that doesn't need it. `orchestra` codifies a pattern validated by a proof of concept: route implementation to a cheap model, route verification to a mid-tier model that actively tries to break the implementation, and keep the expensive instructor model out of the loop entirely except for planning and exception handling.
+Running every step of a task on your most expensive model wastes money on work that doesn't need it. `orchestra` codifies a pattern validated by a proof of concept: route implementation to a cheap model, let machines decide correctness (tests and static checks; models and proofs where those are not enough), give a mid-tier model only the judgement no machine can make, and keep the expensive instructor model out of the loop entirely except for planning and exception handling.
 
 ## How it works
 
@@ -18,15 +18,17 @@ flowchart TD
     I -->|"ORCHESTRATED: everything else,<br/>and whenever in doubt"| O["orchestra:run skill<br/>decomposes tasks, writes contracts and the script<br/>never reads implementation files, logs, or diffs"]
     O --> W["Workflow pipeline<br/>(or orchestra-delegate as fallback)"]
     W --> L["light-class implementer<br/>agent-exec route: Claude Haiku first,<br/>pi as fallback"]
-    L --> R["orchestra-review<br/>(Sonnet, adversarial)"]
-    R -->|"FAIL: one correction round<br/>to a FRESH worker (2 gates max)"| L
+    L --> G["agent-exec gate<br/>ownership, frozen files,<br/>verification, checks"]
+    G -->|"red: findings go back<br/>(no review, 3 reds max)"| L
+    G -->|green| R["orchestra-review<br/>(Sonnet: intent, security,<br/>cost, policy)"]
+    R -->|"FAIL: one correction round<br/>to a FRESH worker (2 reviews max)"| L
     R -->|"PASS, or needsInstructor"| V["Structured verdict only<br/>pass, summary, feedback,<br/>optional_hardening, needsInstructor"]
     V --> I
 ```
 
 - **Two lanes.** A `SessionStart` command hook injects a router (it works on Team/Enterprise logins where the built-in `cc-plugin-sec-default` mod is seated) that makes the instructor classify every request. EXPRESS (one self-contained change, or conversational/read-only) is handled directly; everything else — and anything in doubt — goes through the `orchestra:run` playbook. Lane choices never persist across requests.
 - **Two execution paths.** Dynamic Workflows (preferred: the instructor runs the shipped `orchestra:pipeline` workflow with a task list, see `skills/run/SKILL.md` §5), or nested subagents via `orchestra-delegate` when Workflows are unavailable.
-- **Two gates.** One review gate plus at most one correction round and an incremental re-gate. A rejection must cite the contract; non-required improvements go to `optional_hardening` and never block.
+- **Machine gate, then review.** After every work round `agent-exec gate` checks the task's tree: file ownership, frozen files, the task's verification command, the configured checks. A red gate goes back to the implementer without a review (three reds at most). A green gate gets one review, then at most one correction round and an incremental re-gate. A rejection must cite what it breaks; non-required improvements go to `optional_hardening` and never block.
 - **Isolated workers.** When the working tree holds uncommitted work, `agent-exec dispatch` gives each worker its own git worktree, and hooks keep subagents from running destructive VCS commands or writing into your main tree.
 - **Sandbox and learned grants.** CLI workers use the OS sandbox by default; cache denials may be learned, while other denials return `needsPermission` for instructor approval via `agent-exec sandbox allow`.
 - **Watchdog.** Wall, idle, and repeated-tool-call limits stop runaway workers and return a structured correction/escalation signal.
@@ -71,8 +73,8 @@ Once installed, the router activates on its own in Opus/Fable sessions (Sonnet/H
 
 Or just describe a task that needs cost-tiered delegation — Claude can invoke the skill automatically. The playbook has the instructor:
 
-1. Decompose the task and define per-task contracts (literal spec, the mistakes to detect, a verification command).
-2. Run the shipped Workflow pipeline (`orchestra:pipeline`) with a task list, which pipelines each task through a light-class implementer → `orchestra-review` → at most one correction round and re-gate. Design-latitude tasks go to `orchestra-deep` (Opus) instead.
+1. Decompose the task and define per-task contracts (literal spec, a verification command, a review brief).
+2. Run the shipped Workflow pipeline (`orchestra:pipeline`) with a task list, which pipelines each task through a light-class implementer → gate → `orchestra-review` → at most one correction round and re-gate. Design-latitude tasks go to `orchestra-deep` (Opus) instead.
 3. Receive only structured verdicts, never raw logs, diffs, or intermediate files.
 
 A run's work collects in a request workspace outside your checkout, and each feature's integration tree is merged into the request's assembly. When a run finishes green, orchestra lands that assembly on your checked-out branch as one commit with your identity (`isolation.land: auto`, the default): `wave run` does it after its final merge, with the plan's `commit_message`, and `agent-exec isolate merge` right after merging, with its message. On the repository's default branch (`main`, `master`, `origin/HEAD`) it first creates and switches to `feature/<slug>` and lands there, so nothing lands on the default branch by itself, and nothing is ever pushed. A land that cannot go ahead (your uncommitted files in the way, a conflict) changes nothing and is reported. Set `isolation.land: ask` to land only when you ask, with `agent-exec isolate land -m "<message>"` from your checkout. A Claude Code Agent-tool worktree's result lands the same way with `agent-exec isolate land --path <worktree> -m "<message>"`; merging orchestra's or an Agent worktree's branch by hand is denied by a hook. Every tree orchestra creates lives under `~/.local/state/claude-orchestra`: a request's trees in its workspace, every other work tree in `worktrees/<repo>-<hash8>/`, never beside your checkout. To hide them all in Orca, add that directory, as an absolute path, to `customWorktreeVisibilitySources` as a `rootPath` in Orca's global settings (see `skills/run/references/isolation.md`).
@@ -85,12 +87,29 @@ Companion skills:
 | `/cleanup` (`orchestra:cleanup`) | Reclaim leftover orchestra worktrees and branches in the repository |
 | `/line` (`orchestra:line`) | Run a long autonomous line of work as Stacked PRs: triage, one worker per repository, handoffs, the sentences every worker prompt carries, and what to do when the stall watch reports |
 
+## Verified specs
+
+A plan can check its specs before any code is written.
+
+- **Requirements become properties.** Each property gets the lightest means that can establish it: `types`, `static`, `tests`, `pbt` (property-based tests), `stateful-pbt`, `judge`, `replay` (of a model's runs), `model-check`, `solver` or `proof`. Most plans need only the light means, such as types, static checks and tests.
+- **Frozen before code.** Formal statements, models, judges and property-based tests are written and checked before any implementation starts, then frozen. A worker that changes a frozen file is sent back; a wrong one comes back as an escalation, never as an edit.
+- **Machines decide correctness.** Proof checking, model checking, solving, PBT, replay, tests and static checks decide whether the code is correct. `orchestra-review` judges only intent, security, cost and development policy.
+- **Formal tools are optional.** Only a plan whose checks name a formal tool needs that tool. A plan that names none needs nothing installed.
+
+| Tool | Used for | Install | Download (macOS arm64) |
+|---|---|---|---|
+| Lean | judge, proof | `agent-exec tools install lean` | 974 MB (3.5 GB unpacked) |
+| Quint with TLC | model checking, runs to replay | `agent-exec tools install quint` | 270 MB; needs `node` on `PATH` |
+| Z3 | solver | `agent-exec tools install z3` | 47 MB |
+
+Without a tool, planning names it early with the install command and its size, asks you, and waits before the verify stage. Nothing is downloaded without your consent, and nothing weaker is used instead. `agent-exec doctor` shows the state of each tool. See [`skills/run/references/verification.md`](skills/run/references/verification.md) for the details.
+
 ## Configuration
 
 Config is deep-merged from four layers (later wins): built-in defaults ← `~/.claude/orchestra.yaml` ← `.claude/orchestra.yaml` ← `.claude/orchestra.local.yaml`. A project file only needs the keys it changes. `agent-exec config` prints the merged result.
 
 - **`tiers`** — Claude models per class/role (`light`, `standard`, `deep`, `review`), used whenever routing resolves to `claude`, plus `planner` (default opus/xhigh: the skeleton stage), spawned as `agent-exec plan next` answers and never routed.
-- **`planning`** — the Codex review of a planner's skeleton (`review`, run by `agent-exec plan review`), the redo gate (`redo_when`) and the tier that redoes a skeleton once (`redo`, opus/max out of the box), the spec writers (`writer`, Sonnet/high out of the box) with at most `writers_concurrent` (8) running at once. Planning beyond a handful of tasks runs in four stages that `agent-exec plan next` sequences, and the instructor only spawns what it answers: the planner writes the skeleton, Codex reviews it, bundled `orchestra-spec-writer`s write the specs (up to four packages each, in parallel), then one `orchestra-spec-integrator` (Opus) reads every spec and fixes the contradictions between them; `agent-exec plan lint` checks the skeleton and each spec.
+- **`planning`** — the Codex review of a planner's skeleton (`review`, run by `agent-exec plan review`), the redo gate (`redo_when`) and the tier that redoes a skeleton once (`redo`, opus/max out of the box), the spec writers (`writer`, Sonnet/high out of the box) with at most `writers_concurrent` (8) running at once. Planning beyond a handful of tasks runs in five stages that `agent-exec plan next` sequences, and the instructor only spawns what it answers: the planner writes the skeleton, Codex reviews it, bundled `orchestra-spec-writer`s write the specs (up to four packages each, in parallel), then one `orchestra-spec-integrator` (Opus) reads every spec and fixes the contradictions between them; `agent-exec plan lint` checks the skeleton and each spec. The last stage verifies and freezes the specs: `orchestra-verifier` writes each spec check's frozen files and runs `agent-exec plan verify`, then `orchestra-review` reviews the frozen spec (both Opus at high effort, fixed). It is skipped when no spec check has files.
 - **`external_executors`** — pi, … as implementers or reviewers. Enabled by default but gated on real availability; with the CLI not installed, everything resolves to `claude`. Inside Claude Code the bundled `agent-exec` wrapper is already on `PATH`; `agent-exec install` is for shells outside it. The recommended setup adds one `Bash(agent-exec:*)` allow rule.
 - **`tools`** — pins executor binaries (pi, herdr) to a known version in orchestra's own state dir (`agent-exec tools install`). pi runs with its own agent dir by default, so your personal pi settings do not reach workers.
 - **`sandbox.network`** — the herdr host's outbound domain allowlist, enforced by sandbox-runtime (srt); blocked hosts are audited and surfaced per package, `agent-exec sandbox allow-domain` approves one live (default `api.anthropic.com` only).
@@ -123,7 +142,7 @@ The `orchestra` pane shows each tracked wave in detail: run id, integrated/total
 
 The status file is for other tools. `agent-exec` itself (no model, no claude.ai sign-in) keeps one file current, `~/.local/state/claude-orchestra/status.json` ([`docs/status-file.md`](docs/status-file.md)): every wave runner and planner on the machine, from any profile, with a `summary` that names no repository, path or package (whether anything is running, how many runs and plans, how many need you) so it can be published on its own. It is read-only; approvals are decided in your session. It also holds the planner's work before a wave starts (phase, open questions).
 
-The watcher's progress lines and the push notifications report every hop and every need. A toast appears only on notable failures (review FAIL, `needs-permission`, `runaway`, `unavailable`, `ESCALATE`, agent error) and once for each new wave need. The `hud` plugin option turns the band, the pane and the toasts off (default on).
+The watcher's progress lines and the push notifications report every hop and every need. Workers sweep the code they just changed before they finish, and what they suspect or need outside their files is named when a run ends or needs you, until Claude has dealt with it. A toast appears only on notable failures (review FAIL, `needs-permission`, `runaway`, `unavailable`, `ESCALATE`, agent error) and once for each new wave need. The `hud` plugin option turns the band, the pane and the toasts off (default on).
 
 ### Board (claude.ai dashboard)
 
@@ -149,17 +168,18 @@ Log in to either provider with `agent-exec pi login --provider <id>` (Claude run
 |---|---|
 | `agents/orchestra-light.md` | Mechanical implementation worker (Haiku) |
 | `agents/orchestra-deep.md` | Design-sensitive implementation worker (Opus) |
-| `agents/orchestra-review.md` | Adversarial reviewer with throwaway probes; strict, contract-cited verdict (Sonnet) |
+| `agents/orchestra-review.md` | Judges what no machine can: intent, security, cost, development policy; after the work, and the frozen spec of a plan (Sonnet; Opus for the freeze review) |
 | `agents/orchestra-delegate.md` | Middle manager for environments without Workflows (Sonnet) |
 | `agents/orchestra-planner.md` | Skeleton planner: packages, frozen interfaces, estimates; runs the Codex review of its skeleton (Opus/xhigh) |
 | `agents/orchestra-spec-writer.md` | Writes the specs of up to four packages from the skeleton (model and effort from `planning.writer`) |
 | `agents/orchestra-spec-integrator.md` | Reads every spec once and fixes the contradictions between them (Opus, effort set by the plan) |
+| `agents/orchestra-verifier.md` | Writes the frozen files of one spec check and runs `plan verify` until it passes (Opus/high) |
 | `agents/orchestra-scout.md` | Planner's budgeted child: answers one scoped reading question |
 | `agents/orchestra-checker.md` | Planner's budgeted child: checks only cited file:line evidence |
-| `skills/run/` | The playbook, plus on-demand references (`authoring`, `gates`, `isolation`, `config`, `programme`, `external-executors`, `poc-findings`) |
+| `skills/run/` | The playbook, plus on-demand references (`authoring`, `gates`, `isolation`, `config`, `programme`, `external-executors`, `poc-findings`, `verification`, `tools`) |
 | `skills/setup/`, `skills/cleanup/`, `skills/line/` | Companion skills |
 | `tools/agent-exec` | Bootstrap for the `agent-exec` CLI: builds `tools/agentexec/` on first use and runs the cached binary |
-| `tools/agentexec/` | The `agent-exec` CLI (Go): route, dispatch, isolate, shelf, wave, status, telemetry, managed executor binaries (pinned pi and herdr), the herdr/Orca interactive hosts, … |
+| `tools/agentexec/` | The `agent-exec` CLI (Go): route, dispatch, gate, isolate, shelf, wave, `plan verify`, status, telemetry, managed executor binaries (pinned pi and herdr) and formal tools (`tools install`), the herdr/Orca interactive hosts, … |
 | `hooks/` | Router injection, turn-size tripwire, worker VCS/tree/lease guards, Opus-generalist nudge, worktree cleanup, the band, and the board writer |
 | `dashboard/dashboard.html` | The board page (claude.ai Artifact, view-only) |
 | `types/index.d.ts` | The mod's state contract (types of the state the band and the board read) |
@@ -169,6 +189,7 @@ Per-file detail: [`docs/components.md`](docs/components.md).
 
 ## Further reading
 
+- [`tools/agentexec/verify/wave-scheduler/README.md`](tools/agentexec/verify/wave-scheduler/README.md) — the pilot: the wave scheduler, verified with these means, and how it is compared with the previous method
 - [`docs/design-notes.md`](docs/design-notes.md) — why the gates, worktree isolation, stash replacement, and worktree leases exist, and the incidents that led to each
 - [`docs/components.md`](docs/components.md) — detailed role of every agent, skill, tool, and hook
 - [`docs/status-file.md`](docs/status-file.md) — the machine-wide status file `~/.local/state/claude-orchestra/status.json`: where it is, when it is written, every field

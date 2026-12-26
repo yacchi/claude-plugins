@@ -74,6 +74,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -98,6 +99,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "ESCALATE: the spec is unclear",
               "event": "status",
               "from": "implementing",
@@ -114,6 +116,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -146,6 +149,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "{\"answer\":\"ESCALATE: network files.example.com\\nthe download is blocked\",\"hosts\":[\"files.example.com\"]}",
               "event": "status",
               "from": "implementing",
@@ -162,6 +166,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -186,6 +191,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "ESCALATE: blocked by src/other.py, see naming. e.g. later\n--- outside files_owned ---\nsrc/other.py",
               "event": "status",
               "from": "implementing",
@@ -227,12 +233,12 @@
                 "attempts": 0,
                 "commit": null,
                 "detail": "ESCALATE: the spec is unclear",
-                "executor": null,
+                "executor": "pi",
                 "files_changed": null,
                 "session": false,
                 "since": "<SINCE>",
                 "status": "needs",
-                "tree": null
+                "tree": "<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-A"
               },
               "B": {
                 "attempts": 0,
@@ -266,12 +272,12 @@
                 "attempts": 0,
                 "commit": null,
                 "detail": "ESCALATE: blocked by src/other.py, see naming. e.g. later\n--- outside files_owned ---\nsrc/other.py",
-                "executor": null,
+                "executor": "pi",
                 "files_changed": null,
                 "session": false,
                 "since": "<SINCE>",
                 "status": "needs",
-                "tree": null
+                "tree": "<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-D"
               }
             },
             "plan": "<HOME>/wave/plan.json",
@@ -384,12 +390,12 @@
                 "attempts": 0,
                 "commit": null,
                 "detail": "ESCALATE: the spec is unclear",
-                "executor": null,
+                "executor": "pi",
                 "files_changed": null,
                 "session": false,
                 "since": "<SINCE>",
                 "status": "needs",
-                "tree": null
+                "tree": "<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-A"
               },
               "B": {
                 "attempts": 0,
@@ -423,12 +429,12 @@
                 "attempts": 0,
                 "commit": null,
                 "detail": "ESCALATE: blocked by src/other.py, see naming. e.g. later\n--- outside files_owned ---\nsrc/other.py",
-                "executor": null,
+                "executor": "pi",
                 "files_changed": null,
                 "session": false,
                 "since": "<SINCE>",
                 "status": "needs",
-                "tree": null
+                "tree": "<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-D"
               }
             },
             "plan": "<HOME>/wave/plan.json",

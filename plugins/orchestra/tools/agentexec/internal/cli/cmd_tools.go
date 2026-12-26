@@ -3,9 +3,11 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/tools"
 )
 
@@ -57,19 +59,31 @@ func newToolsCmd() *cobra.Command {
 			valid[n] = true
 		}
 		for _, n := range args {
+			if _, ok := formal.Lookup(n); ok {
+				continue
+			}
 			if !valid[n] {
 				return exitf(2, "tools install: unknown tool: %s", n)
 			}
 		}
-		names := args
-		if len(names) == 0 {
+		var results []tools.Item
+		if len(args) == 0 {
+			var names []string
 			for _, n := range tools.Names(cfg) {
 				if tools.ConfigFor(n, cfg, "").Spec != "" {
 					names = append(names, n)
 				}
 			}
+			results = tools.Install(cfg, names, *installer, *force)
 		}
-		results := tools.Install(cfg, names, *installer, *force)
+		// Rows keep the argument order; each formal tool gets its own row.
+		for _, n := range args {
+			if t, ok := formal.Lookup(n); ok {
+				results = append(results, formalInstallRow(cmd, n, t))
+				continue
+			}
+			results = append(results, tools.Install(cfg, []string{n}, *installer, *force)...)
+		}
 		out := cmd.OutOrStdout()
 		if installFormat.is("json") {
 			if err := writeJSON(out, results); err != nil {
@@ -86,6 +100,31 @@ func newToolsCmd() *cobra.Command {
 
 	cmd.AddCommand(status, install)
 	return cmd
+}
+
+// formalInstallRow installs one formal tool and reports it as a tools.Item.
+// The status is "already" when the directory existed before the call.
+func formalInstallRow(cmd *cobra.Command, id string, t formal.Tool) tools.Item {
+	version := t.Version()
+	dir := formal.Dir(id, version)
+	existed := false
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		existed = true
+	}
+	row := tools.Item{"name": id, "installer": "formal", "version": version}
+	if err := formal.Install(cmd.Context(), t, cmd.ErrOrStderr()); err != nil {
+		row["status"] = "failed"
+		row["path"] = nil
+		row["error"] = err.Error()
+		return row
+	}
+	row["status"] = "installed"
+	if existed {
+		row["status"] = "already"
+	}
+	row["path"] = dir
+	row["error"] = nil
+	return row
 }
 
 func runToolsStatus(cmd *cobra.Command, asJSON bool) error {

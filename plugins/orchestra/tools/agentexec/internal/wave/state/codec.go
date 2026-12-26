@@ -107,8 +107,9 @@ func parsePackage(v any) *Package {
 		FilesChanged: intPtr(get("files_changed")),
 		Commit:       strPtr(get("commit")),
 		Detail:       str(get("detail")),
+		Job:          intPtr(get("job")),
 		Extra: extraOf(o, "status", "since", "attempts", "tree", "executor", "session",
-			"files_changed", "commit", "detail", "network_denials"),
+			"files_changed", "commit", "detail", "network_denials", "job"),
 	}
 	if _, ok := o["session"]; !ok {
 		p.Session = false
@@ -182,6 +183,9 @@ func (s *State) ToMap() map[string]any {
 		}
 		if p.NetworkDenials != nil {
 			m["network_denials"] = cloneValue(p.NetworkDenials)
+		}
+		if p.Job != nil {
+			m["job"] = *p.Job
 		}
 		for k, v := range p.Extra {
 			m[k] = cloneValue(v)

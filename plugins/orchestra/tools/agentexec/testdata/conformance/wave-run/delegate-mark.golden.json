@@ -64,6 +64,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -88,6 +89,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "{\"agent_type\":\"orchestra:orchestra-light\",\"effort\":\"medium\",\"model\":\"haiku\",\"token\":\"<TOKEN#1>\",\"tree\":\"<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-A\"}",
               "event": "status",
               "from": "implementing",
@@ -104,6 +106,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -128,6 +131,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "{\"agent_type\":\"orchestra:orchestra-light\",\"effort\":\"medium\",\"model\":\"haiku\",\"token\":\"<TOKEN#2>\",\"tree\":\"<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-C\"}",
               "event": "status",
               "from": "implementing",
@@ -256,6 +260,7 @@
                 "detail": "marked by the instructor",
                 "executor": "claude",
                 "files_changed": null,
+                "job": 0,
                 "session": false,
                 "since": "<SINCE>",
                 "status": "verifying",
@@ -323,6 +328,10 @@
           {
             "id": "B",
             "kind": "delegate"
+          },
+          {
+            "id": "C",
+            "kind": "failed"
           }
         ],
         "network_denials": [],

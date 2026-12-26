@@ -552,39 +552,3 @@ func carryLocalFiles(root, path string, files []string) []string {
 	}
 	return copied
 }
-
-// carryUncommitted reproduces root's uncommitted state in the fresh
-// worktree: tracked edits as a binary patch, untracked (not ignored) files
-// copied, except those named in excluded and those under the
-// ChangeFilter's excluded directories (an unignored .pnpm-store stays in
-// the user's tree). Tracked edits under excluded directories are not
-// carried either. Without it a worker would work against stale code
-// whenever the user has work in progress.
-func carryUncommitted(root, worktree string, excluded []string) {
-	if patch, err := gitx.Run(root, append([]string{"diff", "HEAD", "--binary"}, CurrentFilter().Pathspec()...)...); err == nil && strings.TrimSpace(patch) != "" {
-		_, _ = gitx.RunInput(worktree, []byte(patch), "apply", "--binary", "--whitespace=nowarn", "-")
-	}
-	out, err := gitx.Run(root, append([]string{"ls-files", "--others", "--exclude-standard"}, CurrentFilter().Pathspec()...)...)
-	if err != nil {
-		return
-	}
-	skip := map[string]bool{}
-	for _, f := range excluded {
-		skip[f] = true
-	}
-	for _, rel := range strings.Split(out, "\n") {
-		rel = strings.TrimSpace(rel)
-		if rel == "" || skip[rel] {
-			continue
-		}
-		src := filepath.Join(root, rel)
-		st, err := os.Stat(src)
-		if err != nil || !st.Mode().IsRegular() {
-			continue
-		}
-		dst := filepath.Join(worktree, rel)
-		if os.MkdirAll(filepath.Dir(dst), 0o755) == nil {
-			_ = copyFile(src, dst)
-		}
-	}
-}

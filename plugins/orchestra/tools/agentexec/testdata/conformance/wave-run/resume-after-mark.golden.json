@@ -181,6 +181,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -205,6 +206,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "{\"agent_type\":\"orchestra:orchestra-light\",\"effort\":\"medium\",\"model\":\"haiku\",\"token\":\"<TOKEN#1>\",\"tree\":\"<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-A\"}",
               "event": "status",
               "from": "implementing",
@@ -237,6 +239,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -277,6 +280,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "changed nothing",
               "event": "status",
               "from": "ready",
@@ -293,6 +297,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -317,6 +322,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -325,6 +331,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -365,6 +372,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",

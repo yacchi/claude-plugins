@@ -1,5 +1,5 @@
 // Package plan loads and lints a wave's plan.json and holds the scheduler's
-// pure functions (Select, TopoOrder, Blocked, Summary). No I/O beyond
+// pure functions (Select, TopoOrder, Blocked). No I/O beyond
 // reading the plan, spec and preamble files; no git, no subprocesses.
 package plan
 
@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,10 +20,22 @@ import (
 // ValidCls are the dispatch classes a package may name.
 var ValidCls = []string{"light", "standard", "deep"}
 
-// Package statuses (shared-schema.md).
-var Statuses = []string{
-	"pending", "implementing", "verifying", "fixing", "ready",
-	"integrated", "needs", "failed", "blocked",
+// runsPlanVerify reports whether a command line calls `agent-exec plan verify`,
+// however the binary is named. A quoted path is the word _.
+func runsPlanVerify(command string) bool {
+	for _, w := range slot.Commands(command) {
+		w = slices.DeleteFunc(w, func(x string) bool { return strings.HasPrefix(x, "-") })
+		if len(w) > 2 && w[0] == "go" && w[1] == "run" {
+			w = w[2:]
+		}
+		if len(w) < 3 || w[1] != "plan" || w[2] != "verify" {
+			continue
+		}
+		if head := path.Base(w[0]); head == "agent-exec" || head == "_" {
+			return true
+		}
+	}
+	return false
 }
 
 var (
@@ -68,6 +81,10 @@ type Package struct {
 	Interfaces   []string
 	// EstSeconds is the plan's `est_seconds` (0 = not given).
 	EstSeconds float64
+	// Properties lists the IDs of the properties this package must establish.
+	Properties []string
+	// ExistingChecks names the spec checks that already exist for this package.
+	ExistingChecks string
 }
 
 // Plan is a normalized plan: packages in file order, relative preamble/spec
@@ -79,6 +96,12 @@ type Plan struct {
 	Interfaces   []Interface
 	Rules        []Rule
 	Packages     []Package
+	// Requirements are the programme's requirements, in plan order.
+	Requirements []Requirement
+	// Properties are the properties that establish the requirements.
+	Properties []Property
+	// SpecChecks are the spec checks that establish the properties.
+	SpecChecks []SpecCheck
 	// CommitMessage is the full commit message a done run lands its result
 	// with (top-level `commit_message`: subject line first, optional blank
 	// line and body); "" when absent.
@@ -281,6 +304,9 @@ func load(file string, skeleton bool) (*Plan, error) {
 			p.Interfaces = append(p.Interfaces, Interface{ID: id, Path: ifaceAbs})
 		}
 	}
+	if err := parseVerification(raw, p); err != nil {
+		return nil, err
+	}
 
 	entries, isList := rawPackages.([]any)
 	if !isList {
@@ -336,7 +362,13 @@ func load(file string, skeleton bool) (*Plan, error) {
 			if !isList {
 				return nil, errf("%s: files_owned must be a list of paths", id)
 			}
-			pkg.FilesOwned = list
+			for _, e := range list {
+				own, err := NormalizeOwned(e, "")
+				if err != nil {
+					return nil, errf("%s: files_owned: %s", id, err)
+				}
+				pkg.FilesOwned = append(pkg.FilesOwned, own)
+			}
 		}
 		if v, has := entry["prio"]; has {
 			switch n := v.(type) {
@@ -357,6 +389,10 @@ func load(file string, skeleton bool) (*Plan, error) {
 			if slot.Classify(verification, nil).Scope == slot.ScopeFull {
 				return nil, errf("%s: verification runs the whole suite: %s; name the changed packages' tests — "+
 					"the full suite runs after integration", id, verification)
+			}
+			if runsPlanVerify(verification) {
+				return nil, errf("package %s: verification runs `plan verify`, which a sandboxed worker cannot run "+
+					"(it creates a git worktree); put the check in spec_checks and give the package's own tests here", id)
 			}
 			pkg.Verification = verification
 		}
@@ -391,6 +427,9 @@ func load(file string, skeleton bool) (*Plan, error) {
 				}
 			}
 			pkg.Interfaces = list
+		}
+		if err := parsePackageVerification(entry, &pkg); err != nil {
+			return nil, err
 		}
 		if skeleton {
 			_, hasRisks := entry["risks"]

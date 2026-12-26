@@ -1,0 +1,10 @@
+name = "wave-scheduler"
+defaultTargets = ["Sched", "sched-judge"]
+
+[[lean_lib]]
+name = "Sched"
+roots = ["Sched.Spec", "Sched.Proofs", "Sched.Json"]
+
+[[lean_exe]]
+name = "sched-judge"
+root = "Main"

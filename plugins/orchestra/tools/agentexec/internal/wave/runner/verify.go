@@ -18,6 +18,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
@@ -29,6 +30,9 @@ var passingCheck = map[string]bool{"pass": true, "no-checks": true, "preexisting
 // verify (a tree that is already there), or await (a host session's
 // result). A failure inside never takes the loop down.
 func (r *runner) runPackage(pid, phase, refreshNote string) {
+	r.mu.Lock()
+	r.notes[pid] = refreshNote
+	r.mu.Unlock()
 	defer func() {
 		if p := recover(); p != nil {
 			kind, msg := "Error", fmt.Sprint(p)
@@ -38,20 +42,15 @@ func (r *runner) runPackage(pid, phase, refreshNote string) {
 			r.need(pid, "dispatch-error", fmt.Sprintf("runner error: %s: %s", kind, msg))
 		}
 	}()
+	if r.takenBack(pid) {
+		return
+	}
 	switch phase {
-	case "await":
-		if !r.handle(pid, "", r.hostAwait(pid, r.hostSession(pid))) {
+	case phaseAwait:
+		if !r.handle(pid, "", r.hostAwait(pid, r.hostSession(pid))) || !r.refreshAwaited(pid) {
 			return
 		}
-	case "implement":
-		r.mu.Lock()
-		r.notes[pid] = refreshNote
-		r.mu.Unlock()
-		r.noteWidening(pid, r.applyOverrides()[pid])
-		if _, err := r.writeContext(pid, refreshNote); err != nil {
-			panic(runnerError{"OSError", err.Error()})
-		}
-		_ = r.store.SetStatus(pid, "implementing", "", nil)
+	case phaseImplement:
 		postFull := r.postFullCorrection(pid)
 		files := r.fullFiles(pid)
 		info, _ := r.getRefresh(pid)
@@ -80,6 +79,9 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 	status := str(result["status"])
 	denials := r.networkDenials(pid, result)
 	switch status {
+	case "_taken-back":
+		r.emit("mark-kept", pid, map[string]any{"instead_of": "dispatch"})
+		return false
 	case "_orca_need":
 		if r.loginNeed(pid, result) {
 			return false
@@ -97,7 +99,7 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 		return false
 	case "_stop":
 		reason := str(result["reason"])
-		_ = r.store.SetStatus(pid, "pending", reason, nil)
+		r.move(pid, "pending", reason, nil)
 		if r.opts.ResumeOnReset && strings.HasPrefix(reason, "executor unavailable") {
 			r.mu.Lock()
 			r.unavailable = true
@@ -115,7 +117,7 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 	executor := strPtr(str(result["executor"]))
 	switch status {
 	case "ok":
-		answer := str(result["answer"])
+		answer := r.fileSuspicions(pid, str(result["answer"]))
 		r.mu.Lock()
 		r.answers[pid] = answer
 		r.mu.Unlock()
@@ -123,6 +125,9 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 			if hosts := approvals.NetworkEscalateHosts(answer); hosts != nil {
 				r.networkNeed(pid, answer, hosts, tree, executor)
 			} else {
+				if tree != "" {
+					_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Tree, p.Executor = &tree, executor })
+				}
 				r.escalateNeed(pid, answer)
 			}
 			return false
@@ -135,15 +140,14 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 			r.need(pid, "dispatch-error", "dispatch did not run isolated: "+why)
 			return false
 		}
-		prev := r.store.Snapshot().Packages[pid]
+		prev := r.pkgState(pid)
 		// A session past resume_max_tokens is not resumed: the next
 		// correction goes to a fresh one with the full prompt.
 		resumable := result["resumable"] != false
-		session := resumable && (truthy(result["session_id"]) || (prev != nil && truthy(prev.Session)))
-		_ = r.store.SetStatus(pid, "verifying", "", func(p *state.Package) {
+		session := resumable && (truthy(result["session_id"]) || truthy(prev.Session))
+		return r.move(pid, "verifying", "", func(p *state.Package) {
 			p.Executor, p.Session, p.Tree = executor, session, &tree
 		})
-		return true
 	case "delegate":
 		_ = r.store.UpdatePackage(pid, func(p *state.Package) { p.Tree, p.Executor = strPtr(tree), executor })
 		r.need(pid, "delegate", marshal(map[string]any{
@@ -241,12 +245,17 @@ func (r *runner) closeEscalated(pid string) {
 func (r *runner) escalateNeed(pid, answer string) {
 	r.closeEscalated(pid)
 	detail := answer
-	if carry, err := os.ReadFile(filepath.Join(r.stateDir, "carry", pid+".carry.md")); err == nil && len(carry) > 0 {
-		detail += "\n--- carry ---\n" + string(carry)
+	if data, err := os.ReadFile(state.CarryPath(r.statePath, pid)); err == nil {
+		if carry := state.OpenCarry(string(data)); carry != "" {
+			detail += "\n--- carry ---\n" + carry
+		}
 	}
-	owned := r.pkg(pid).FilesOwned
+	owned := r.owned(pid) // what the worker was told, not what a mark added since
 	var found []string
 	for _, line := range splitLines(detail) {
+		if isSuspicion(line) {
+			continue
+		}
 		for _, tok := range strings.Fields(strings.ReplaceAll(line, ",", " ")) {
 			p := strings.TrimRight(strings.Trim(tok, "`'\"()[]{}<>:;,!?"), ".")
 			if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "-") || !pathLike(p) {
@@ -254,7 +263,7 @@ func (r *runner) escalateNeed(pid, answer string) {
 			}
 			inside := false
 			for _, glob := range owned {
-				inside = inside || checks.GlobMatch(glob, p)
+				inside = inside || plan.Owns(glob, p)
 			}
 			if !inside && !containsStr(found, p) {
 				found = append(found, p)
@@ -335,7 +344,7 @@ func (r *runner) check(pid string) checkOutcome {
 		args = append(args, "--session", session)
 	}
 	tree := ""
-	if p := r.store.Snapshot().Packages[pid]; p != nil && p.Tree != nil {
+	if p := r.pkgState(pid); p.Tree != nil {
 		tree = *p.Tree
 	}
 	r.emit("check-start", pid, map[string]any{"name": "self-verify", "tree": tree})
@@ -468,15 +477,21 @@ func (r *runner) verifyFast(pid string) {
 		r.emit("fast-check", pid, map[string]any{"status": "fail", "checks": orEmpty(failed)})
 	}
 	files := c.files()
-	_ = r.store.SetStatus(pid, "ready", detail, func(p *state.Package) { p.FilesChanged = files })
+	r.move(pid, "ready", detail, func(p *state.Package) { p.FilesChanged = files })
 }
 
 func (r *runner) verify(pid string) {
 	if r.verifyMode == "final" {
-		r.verifyFast(pid)
+		if !r.refuseFrozen(pid) {
+			r.verifyFast(pid)
+		}
 		return
 	}
 	for round := 0; round < 2; round++ {
+		// Also covers a self-verify correction that touched a frozen file.
+		if r.refuseFrozen(pid) {
+			return
+		}
 		c := r.check(pid)
 		if fl := c.flaky(); len(fl) > 0 {
 			r.emit("flaky", pid, map[string]any{"check": "self-verify", "files": fl})
@@ -487,7 +502,7 @@ func (r *runner) verify(pid string) {
 				return
 			}
 			files := c.files()
-			_ = r.store.SetStatus(pid, "ready", "", func(p *state.Package) { p.FilesChanged = files })
+			r.move(pid, "ready", "", func(p *state.Package) { p.FilesChanged = files })
 			return
 		}
 		if status != "fail" {
@@ -509,13 +524,11 @@ func (r *runner) verify(pid string) {
 		if err := os.WriteFile(correction, []byte(text), 0o644); err != nil {
 			panic(runnerError{"OSError", err.Error()})
 		}
-		prev := r.store.Snapshot().Packages[pid]
-		attempts := 0
-		hasSession := false
-		if prev != nil {
-			attempts, hasSession = prev.Attempts, truthy(prev.Session)
+		prev := r.pkgState(pid)
+		attempts, hasSession := prev.Attempts, truthy(prev.Session)
+		if !r.move(pid, "fixing", "self-verify failed", func(p *state.Package) { p.Attempts = attempts + 1 }) {
+			return
 		}
-		_ = r.store.SetStatus(pid, "fixing", "self-verify failed", func(p *state.Package) { p.Attempts = attempts + 1 })
 		var token string
 		var result map[string]any
 		if hasSession {

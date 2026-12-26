@@ -20,8 +20,8 @@
     {
       "name": "orchestra",
       "source": "./plugins/orchestra",
-      "description": "Cost-tiered multi-agent orchestration: expensive instructor, cheap workers, adversarial verifiers",
-      "version": "0.102.1",
+      "description": "Cost-tiered multi-agent orchestration: expensive instructor, cheap workers, machine-checked specs and gates, one judgement review",
+      "version": "0.103.0",
       "category": "productivity",
       "tags": ["orchestration", "subagents", "cost-optimization", "workflow", "multi-agent"]
     },

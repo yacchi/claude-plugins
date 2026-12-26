@@ -33,7 +33,7 @@ const stage1 = (count: number): string =>
     + 'request looked small when you classified it, and it is not. Re-classify '
     + 'NOW rather than at the next user message: if the remaining work is more '
     + 'than finishing what is already open, stop and load the `orchestra:run` '
-    + 'skill, then delegate the rest with contracts and adversarial review. If '
+    + 'skill, then delegate the rest with contracts, checks and review. If '
     + 'you are deliberately staying in EXPRESS -- you already hold the whole '
     + 'spec and delegating would mean re-authoring it -- say so in one line and '
     + 'carry on. This fires once per turn; a firmer request follows if the turn '

@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,7 +45,10 @@ type runner struct {
 	statePath, stateDir string
 	store               *state.Store
 
+	// Only the scheduler goroutine changes plan, and it holds mu while workers
+	// run. It reads plan freely; a worker reads the packages under mu (pkg).
 	plan      *plan.Plan
+	frozen    *plan.Freeze // the frozen spec's manifest; nil: nothing is frozen
 	root      string
 	into      string
 	intPath   string
@@ -74,6 +76,8 @@ type runner struct {
 	hold            *state.Held
 	holdLongSent    bool
 	integratedTotal int
+	overrides       state.Overrides // the widenings merged into plan
+	looked          looked          // what the last look went by
 
 	// costMu guards the cached run-cost estimate.
 	costMu           sync.Mutex
@@ -89,8 +93,9 @@ type runner struct {
 	exhausted           map[string]bool
 	stopReason          *string
 	unavailable         bool
+	failure             error // the state files cannot be used; the run ends with it
 	notes               map[string]string
-	widenNotes          map[string]string
+	jobs                map[string]jobState
 	refreshInfo         map[string]refreshState
 	answers             map[string]string
 	started             int
@@ -117,7 +122,7 @@ func newRunner(ctx context.Context, o Options, d Deps) *runner {
 	}
 	r := &runner{
 		ctx: ctx, opts: o, deps: d, exec: d.Executor, clock: d.Clock, sleep: d.Sleep, stderr: d.Stderr,
-		exhausted: map[string]bool{}, notes: map[string]string{}, widenNotes: map[string]string{},
+		exhausted: map[string]bool{}, notes: map[string]string{}, jobs: map[string]jobState{},
 		refreshInfo: map[string]refreshState{}, answers: map[string]string{},
 		verifyMode: "gated", convergeRounds: defaultConvergeRounds,
 	}
@@ -148,7 +153,7 @@ func newRunner(ctx context.Context, o Options, d Deps) *runner {
 	}
 	r.statePath = absPath(o.State)
 	r.stateDir = filepath.Dir(r.statePath)
-	r.store = &state.Store{Path: r.statePath, Clock: r.clock}
+	r.store = &state.Store{Path: r.statePath, Clock: r.clock, By: "runner"}
 	r.greenPath = filepath.Join(r.stateDir, "green-tree")
 	return r
 }
@@ -186,6 +191,8 @@ func (r *runner) config() *config.Resolved {
 func (r *runner) task(pid string) string { return "pkg-" + pid }
 
 func (r *runner) pkg(pid string) plan.Package {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	p, _ := r.plan.Package(pid)
 	return p
 }
@@ -202,18 +209,23 @@ func (r *runner) init() error {
 	if err != nil {
 		return err
 	}
-	r.plan = p
-	r.applyOverrides()
 	root, ok := gitRepoRoot(r.opts.Repo)
 	if !ok {
 		return fmt.Errorf("not a git repository: %s", r.opts.Repo)
 	}
 	r.root = root
+	p.InRepo(root)
+	r.plan = p
+	if err := r.applyOverrides(); err != nil {
+		return err
+	}
 	if err := plan.CheckTsJest(r.plan, r.root, false); err != nil {
 		return err
 	}
 	warnings := plan.Lint(r.plan, r.root)
-	r.fixups = loadFixups(r.fixupsPath())
+	if r.fixups, err = loadFixups(r.fixupsPath()); err != nil {
+		return err
+	}
 	for _, fp := range r.fixups.packages {
 		if !r.hasPkg(fp.pkg.ID) {
 			r.plan.Packages = append(r.plan.Packages, fp.pkg)
@@ -275,6 +287,9 @@ func (r *runner) init() error {
 	if r.opts.Full != "" && r.lastGreen() == "" {
 		r.recordGreen(r.base)
 	}
+	if err := r.applyFreeze(); err != nil {
+		return err
+	}
 	for _, dir := range []string{"context", "corrections", "carry"} {
 		if err := os.MkdirAll(filepath.Join(r.stateDir, dir), 0o755); err != nil {
 			return err
@@ -286,17 +301,33 @@ func (r *runner) init() error {
 		sl.SetStartLock(&r.intLock)
 	}
 
-	// Packages a crashed run left mid-flight.
-	st := r.store.Snapshot()
+	// Packages a crashed run left mid-flight. Nothing is in this run's hands yet.
+	var st state.State
+	if err := r.store.Update(func(now *state.State) error {
+		for _, ps := range now.Packages {
+			if ps.Status != "ready" {
+				ps.HandBack()
+			}
+		}
+		st = *now
+		return nil
+	}); err != nil {
+		return err
+	}
 	for _, pkg := range r.plan.Packages {
 		ps := st.Packages[pkg.ID]
 		if ps == nil || (ps.Status != "implementing" && ps.Status != "fixing") {
 			continue
 		}
+		if r.awaits(pkg.ID, ps) {
+			continue // its session may still be at work: the first look waits for it
+		}
+		status, detail := "pending", "resumed without changes"
 		if files, ok := r.treeFiles(pkg.ID); ok && len(files) > 0 {
-			_ = r.store.SetStatus(pkg.ID, "verifying", "resumed with changes", nil)
-		} else {
-			_ = r.store.SetStatus(pkg.ID, "pending", "resumed without changes", nil)
+			status, detail = "verifying", "resumed with changes"
+		}
+		if _, err := r.store.Move(pkg.ID, ps.Status, status, detail, (*state.Package).HandBack); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -314,53 +345,6 @@ func orUnknown(s string) string {
 type uncommittedError struct{ reason string }
 
 func (e *uncommittedError) Error() string { return e.reason }
-
-// applyOverrides adds `wave mark --widen` globs (plan-overrides.json) and
-// returns, per package, the globs this call newly added. The runner calls it
-// again before every dispatch because a mark lands while the run is live.
-func (r *runner) applyOverrides() map[string][]string {
-	added := map[string][]string{}
-	raw, err := os.ReadFile(filepath.Join(r.stateDir, "plan-overrides.json"))
-	if err != nil {
-		return added
-	}
-	var overrides map[string]any
-	if json.Unmarshal(raw, &overrides) != nil {
-		return added
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for i := range r.plan.Packages {
-		pkg := &r.plan.Packages[i]
-		entry, _ := overrides[pkg.ID].(map[string]any)
-		extra, _ := entry["files_owned_add"].([]any)
-		for _, g := range extra {
-			glob, ok := g.(string)
-			if ok && !containsStr(pkg.FilesOwned, glob) {
-				pkg.FilesOwned = append(append([]string{}, pkg.FilesOwned...), glob)
-				added[pkg.ID] = append(added[pkg.ID], glob)
-			}
-		}
-	}
-	return added
-}
-
-// noteWidening records, for pid's next context files, the paths a mark just
-// widened and the mark's detail, so a reused session (which keeps the old
-// contract in its head) is told what changed. No new paths clears the note.
-func (r *runner) noteWidening(pid string, added []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(added) == 0 {
-		delete(r.widenNotes, pid)
-		return
-	}
-	note := "files_owned was widened by the instructor; you now also own: " + strings.Join(added, ", ") + "."
-	if p := r.store.Snapshot().Packages[pid]; p != nil && p.Detail != "" {
-		note += "\nInstructor note: " + p.Detail
-	}
-	r.widenNotes[pid] = note
-}
 
 func (r *runner) waveCfg(cfg *config.Resolved) map[string]any {
 	if cfg == nil {
@@ -594,7 +578,10 @@ func realPath(p string) string {
 
 // modelCounts is the packages still to start, per interactive-host model.
 func (r *runner) modelCounts() map[string]int {
-	st := r.store.Snapshot()
+	st, ok := r.load()
+	if !ok {
+		return nil
+	}
 	counts := map[string]int{}
 	for _, pkg := range r.plan.Packages {
 		if ps := st.Packages[pkg.ID]; ps != nil && ps.Status != "pending" {

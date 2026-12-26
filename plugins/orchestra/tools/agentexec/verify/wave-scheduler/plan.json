@@ -1,0 +1,55 @@
+{
+ "commit_message": "chore(orchestra): wave のスケジューラを仕様の検証にかける",
+ "requirements": [
+  {"id": "R1", "text": "A package starts only from a tree that holds the work of every package it depends on."},
+  {"id": "R2", "text": "Packages that own a common path never run together, and the later one starts from the earlier one's work."},
+  {"id": "R3", "text": "After a stop request nothing starts that was not already chosen."},
+  {"id": "R4", "text": "Never more than max_in_flight packages run."},
+  {"id": "R5", "text": "Every run ends, and one that was not stopped leaves behind only packages whose dependency failed."},
+  {"id": "R6", "text": "Among packages that may start, the longest chain of dependents goes first, then plan order."}
+ ],
+ "properties": [
+  {"id": "P1", "requirement": "R1", "text": "A package starts only from a tree that holds the work of every package it depends on, and does not stay integrated when that work is reverted; only the model and the replay check that part.", "by": [{"means": "model-check", "check": "model"}, {"means": "solver", "check": "any-size"}, {"means": "replay", "check": "replay"}, {"means": "judge", "check": "judge"}]},
+  {"id": "P2", "requirement": "R2", "text": "Two packages that own a common path never run together, and the later one starts from the earlier one's work, also when it was handed back with its work done. A path that a mark adds counts from the next choice on; only the model and the replay check that part.", "by": [{"means": "model-check", "check": "model"}, {"means": "solver", "check": "any-size"}, {"means": "replay", "check": "replay"}, {"means": "judge", "check": "judge"}]},
+  {"id": "P3", "requirement": "R2", "text": "Whenever a path belongs to two packages, plan.Overlaps says they overlap.", "by": [{"means": "pbt", "check": "overlap"}]},
+  {"id": "P4", "requirement": "R3", "text": "After a stop request nothing starts that was not already chosen.", "by": [{"means": "model-check", "check": "model"}, {"means": "solver", "check": "any-size"}, {"means": "replay", "check": "replay"}, {"means": "judge", "check": "judge"}]},
+  {"id": "P5", "requirement": "R4", "text": "Never more than max_in_flight packages run.", "by": [{"means": "model-check", "check": "model"}, {"means": "replay", "check": "replay"}, {"means": "judge", "check": "judge"}]},
+  {"id": "P6", "requirement": "R5", "text": "Every run ends, and one that was not stopped leaves behind only packages whose dependency failed. While the scheduler sleeps, no package could start.", "by": [{"means": "model-check", "check": "model"}, {"means": "replay", "check": "replay"}]},
+  {"id": "P7", "requirement": "R6", "text": "Among packages that may start, the longest chain of dependents goes first, then plan order.", "by": [{"means": "model-check", "check": "model"}, {"means": "replay", "check": "replay"}]}
+ ],
+ "spec_checks": [
+  {"id": "model", "tool": "quint", "source": "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/sched.qnt", "timeout_seconds": 1800, "bound": "every plan of three packages, width 0 to 2, at most one new run, at most two marks of which one widens, at most one revert and no mark after it", "files": ["plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/sched.qnt", "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/model.py", "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/runs.jsonl"], "broken": ["ignoreDependency", "startOnFinish", "ignoreOverlap", "releaseOnFinish", "ignoreStop", "ignoreWidth", "strandDependent", "wrongOrder", "sleepOnFailure", "widenLate", "handBackAtOnce", "handBackStale", "forgetRunning", "sleepOnMark", "keepDependents"], "reach": ["dependencyWaited", "halfReady", "overlapWaited", "widthWaited", "stoppedMidRun", "stopHeldBack", "startedAgain", "dependencyFailed", "changedNothing", "parallel", "widened", "widenedRunning", "widenedBetween", "widenedOntoHandedBack", "refusedThenWidened", "handedBackWaits", "builtOnReverted"], "runs": {"file": "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/runs.jsonl", "count": 40, "steps": 12, "seed": 1},
+   "claims": [
+    {"property": "P1", "name": "dependencyHeld"},
+    {"property": "P1", "name": "dependencyKept"},
+    {"property": "P2", "name": "overlapHeld"},
+    {"property": "P4", "name": "stopHeld"},
+    {"property": "P5", "name": "widthHeld"},
+    {"property": "P6", "name": "nothingLeftBehind"},
+    {"property": "P6", "name": "everyRunEnds"},
+    {"property": "P6", "name": "nothingOverlooked"},
+    {"property": "P7", "name": "orderHeld"}
+   ]},
+  {"id": "any-size", "tool": "z3", "source": "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/any-size.smt2", "files": ["plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/any-size.smt2", "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/any_size.py"], "broken": ["ignoreDependency", "ignoreOverlap", "ignoreStop"], "reach": ["choose", "start", "finish", "fail", "integrate", "stopRequest", "newRun", "handBack"],
+   "claims": [
+    {"name": "initialHolds"},
+    {"name": "chosenStays"},
+    {"name": "seesStays"},
+    {"property": "P1", "name": "dependencyStays"},
+    {"property": "P2", "name": "overlapStays"},
+    {"property": "P4", "name": "stopStays"}
+   ]},
+  {"id": "replay", "cwd": "plugins/orchestra/tools/agentexec", "run": "go test -count=1 -timeout 550s ./internal/wave/runner -run '^TestSchedulerReplay$'", "timeout_seconds": 600, "files": ["plugins/orchestra/tools/agentexec/internal/wave/runner/sched_replay_test.go", "plugins/orchestra/tools/agentexec/internal/wave/runner/sched_support_test.go", "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/runs.jsonl"], "broken": ["ignoreDependency", "ignoreOverlap", "ignoreStop", "ignoreWidth", "strandDependent", "wrongOrder", "widenLate", "handBackAtOnce", "handBackStale", "forgetRunning", "sleepOnMark", "keepDependents"], "reach": ["dependencyWaited", "halfReady", "overlapWaited", "widthWaited", "stoppedMidRun", "stopHeldBack", "startedAgain", "dependencyFailed", "changedNothing", "parallel", "widened", "widenedRunning", "widenedBetween", "widenedOntoHandedBack", "refusedThenWidened", "handedBackWaits", "builtOnReverted"]},
+  {"id": "overlap", "cwd": "plugins/orchestra/tools/agentexec", "run": "go test -count=1 -timeout 550s ./internal/wave/runner -run '^TestOverlapCoversEveryCommonPath$'", "files": ["plugins/orchestra/tools/agentexec/internal/wave/runner/sched_overlap_test.go", "plugins/orchestra/tools/agentexec/internal/wave/runner/sched_support_test.go"], "broken": ["equalOnly", "literalOnly", "firstEntryOnly"], "reach": ["wildcard", "directory", "nested", "several"]},
+  {"id": "judge", "cwd": "plugins/orchestra/tools/agentexec", "run": "go test -count=1 -timeout 550s ./internal/wave/runner -run '^TestSchedulerJudge$'", "tool": "lean", "source": "plugins/orchestra/tools/agentexec/verify/wave-scheduler/lean", "timeout_seconds": 600, "files": ["plugins/orchestra/tools/agentexec/internal/wave/runner/sched_judge_test.go", "plugins/orchestra/tools/agentexec/internal/wave/runner/sched_support_test.go", "plugins/orchestra/tools/agentexec/verify/wave-scheduler/model/runs.jsonl", "plugins/orchestra/tools/agentexec/verify/wave-scheduler/lean/"], "broken": ["missingDependency", "sharedFile", "startAfterStop", "oneTooMany"], "reach": ["dependency", "overlap", "stop", "held", "width", "failure", "parallel"],
+   "claims": [
+    {"role": "consistent", "name": "Sched.consistent", "module": "Sched.Proofs", "statement": "∀ (plan : Sched.Plan), Sched.Distinct plan → Sched.Ordered [] plan.pkgs → ∃ tr, Sched.Permitted plan tr ∧ ∀ p ∈ plan.pkgs, Sched.finishedOk tr p.id = true"},
+    {"role": "nonvacuous", "name": "Sched.nonvacuous", "module": "Sched.Proofs", "statement": "Sched.judge (Sched.two 0 [\"A\"] \"b\") [.start \"A\" [], .start \"B\" []] = some (1, \"dependency\") ∧ Sched.judge (Sched.two 0 [] \"a\") [.start \"A\" [], .start \"B\" []] = some (1, \"overlap\") ∧ Sched.judge (Sched.two 0 [\"A\"] \"b\") [.start \"A\" [], .stop, .finish \"A\" true, .start \"B\" [\"A\"]] = some (3, \"stop\") ∧ Sched.judge (Sched.two 1 [] \"b\") [.start \"A\" [], .start \"B\" []] = some (1, \"width\")"},
+    {"role": "equivalence", "name": "Sched.judge_iff", "module": "Sched.Proofs", "statement": "∀ (plan : Sched.Plan) (tr : Sched.Trace), Sched.judge plan tr = none ↔ Sched.Permitted plan tr"},
+    {"property": "P2", "name": "Sched.overlaps_iff", "module": "Sched.Proofs", "statement": "∀ (a b : Sched.Pat), a.overlaps b = true ↔ ∃ f, a.Matches f ∧ b.Matches f"}
+   ]}
+ ],
+ "packages": [
+  {"id": "wave-scheduler", "spec": "specs/wave-scheduler.md", "cls": "standard", "depends_on": [], "files_owned": ["plugins/orchestra/tools/agentexec/internal/wave/plan/sched.go", "plugins/orchestra/tools/agentexec/internal/wave/runner/loop.go"], "est_seconds": 300, "properties": ["P1", "P2", "P3", "P4", "P5", "P6", "P7"], "verification": "cd plugins/orchestra/tools/agentexec && go test -count=1 ./internal/wave/plan ./internal/wave/runner -run '^TestScheduler'", "brief": "The wave scheduler: which packages start, in which order, and when a run ends. Change the model first, then the code.", "risks": ["code and checked model drifting apart"]}
+ ]
+}

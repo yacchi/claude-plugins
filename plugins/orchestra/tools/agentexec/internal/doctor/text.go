@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/quota"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/sandbox"
@@ -70,6 +71,10 @@ func FormatText(r Report) string {
 		}
 	} else {
 		p("executors: none known")
+	}
+
+	if len(r.Formal) > 0 {
+		p("%s", formal.Text(r.Formal))
 	}
 
 	if len(r.Ready) > 0 {

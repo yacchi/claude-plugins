@@ -1,6 +1,7 @@
-// Package planning sequences orchestra's four planning stages (skeleton,
-// Codex review, spec writers, spec integrator) from files beside the plan, so the instructor
-// follows `agent-exec plan next` instead of judging stages itself.
+// Package planning sequences orchestra's five planning stages (skeleton,
+// Codex review, spec writers, spec integrator, and verify, review, freeze) from
+// files beside the plan, so the instructor follows `agent-exec plan next`
+// instead of judging stages itself.
 package planning
 
 import (
@@ -17,6 +18,8 @@ const (
 	PlannerAgent    = "orchestra:orchestra-planner"
 	WriterAgent     = "orchestra:orchestra-spec-writer"
 	IntegratorAgent = "orchestra:orchestra-spec-integrator"
+	VerifierAgent   = "orchestra:orchestra-verifier"
+	ReviewAgent     = "orchestra:orchestra-review"
 )
 
 // For /d/plan.json: /d/plan.planning.json, /d/plan.review.json, /d/plan.review-prompt.md,
@@ -80,22 +83,43 @@ type IntegrationRecord struct {
 	Prompt   string   `json:"prompt"`
 }
 
+// VerifierRecord is the verifier plan next issued for one spec check.
+type VerifierRecord struct {
+	Hash     string  `json:"hash"`             // issueKey of the check when issued
+	Attempts int     `json:"attempts"`         // verifiers issued for this hash; 0 when the freeze review sent the check back
+	InFlight bool    `json:"in_flight"`        // issued and not reported back with --returned
+	IssuedAt int64   `json:"issued_at"`        // unix seconds
+	Writer   *Writer `json:"writer,omitempty"` // the verifier exactly as issued, or the Fix lines the next one starts from
+}
+
+// FreezeReviewRecord is the freeze review plan next issued for the spec in Hash.
+type FreezeReviewRecord struct {
+	Hash     string `json:"hash"`     // plan.PlanHash when issued
+	Attempts int    `json:"attempts"` // reviews issued for this hash
+	InFlight bool   `json:"in_flight"`
+	IssuedAt int64  `json:"issued_at"` // unix seconds
+	Prompt   string `json:"prompt"`
+}
+
 // State is <plan stem>.planning.json.
 type State struct {
-	Version       int                   `json:"version"` // 1
-	Plan          string                `json:"plan"`    // absolute plan path
-	ID            string                `json:"id,omitempty"`
-	Repo          string                `json:"repo,omitempty"`
-	Title         string                `json:"title,omitempty"`
-	Round         int                   `json:"round"` // 0 none yet, 1 skeleton, 2 redo
-	Model         string                `json:"model,omitempty"`
-	Effort        string                `json:"effort,omitempty"`
-	SkeletonSteps int                   `json:"skeleton_steps"` // skeleton steps issued in this round
-	Revisions     int                   `json:"revisions"`      // escalation revisions issued
-	Review        *Review               `json:"review"`
-	Specs         map[string]SpecRecord `json:"specs"`
-	Integration   *IntegrationRecord    `json:"integration,omitempty"`
-	Done          bool                  `json:"done"`
+	Version       int                       `json:"version"` // 1
+	Plan          string                    `json:"plan"`    // absolute plan path
+	ID            string                    `json:"id,omitempty"`
+	Repo          string                    `json:"repo,omitempty"`
+	Into          string                    `json:"into,omitempty"` // the integration tree the last wave run of the plan named
+	Title         string                    `json:"title,omitempty"`
+	Round         int                       `json:"round"` // 0 none yet, 1 skeleton, 2 redo
+	Model         string                    `json:"model,omitempty"`
+	Effort        string                    `json:"effort,omitempty"`
+	SkeletonSteps int                       `json:"skeleton_steps"` // skeleton steps issued in this round
+	Revisions     int                       `json:"revisions"`      // escalation revisions issued
+	Review        *Review                   `json:"review"`
+	Specs         map[string]SpecRecord     `json:"specs"`
+	Integration   *IntegrationRecord        `json:"integration,omitempty"`
+	Verifiers     map[string]VerifierRecord `json:"verifiers,omitempty"` // by spec check id
+	FreezeReview  *FreezeReviewRecord       `json:"freeze_review,omitempty"`
+	Done          bool                      `json:"done"`
 }
 
 // Load reads the state of planPath. A missing file is the zero state

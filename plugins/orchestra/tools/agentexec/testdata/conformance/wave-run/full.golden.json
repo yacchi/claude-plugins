@@ -98,6 +98,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -122,6 +123,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -146,6 +148,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -202,6 +205,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",
@@ -250,6 +254,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -274,6 +279,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -298,6 +304,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -354,6 +361,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",
@@ -652,6 +660,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -676,6 +685,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -684,6 +694,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -724,6 +735,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",
@@ -740,6 +752,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -764,6 +777,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "implementing",
@@ -772,6 +786,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "verifying",
@@ -812,6 +827,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "ready",
@@ -852,6 +868,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "convergence round 1",
               "event": "status",
               "from": "pending",
@@ -868,6 +885,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -892,6 +910,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "{\"agent_type\":\"orchestra:orchestra-deep\",\"effort\":\"medium\",\"model\":\"opus\",\"token\":\"<TOKEN#1>\",\"tree\":\"<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-fix-1\"}",
               "event": "status",
               "from": "implementing",
@@ -932,6 +951,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "convergence round 2",
               "event": "status",
               "from": "pending",
@@ -948,6 +968,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "",
               "event": "status",
               "from": "pending",
@@ -972,6 +993,7 @@
             },
             {
               "at": "<AT>",
+              "by": "runner",
               "detail": "{\"agent_type\":\"orchestra:orchestra-deep\",\"effort\":\"medium\",\"model\":\"opus\",\"token\":\"<TOKEN#2>\",\"tree\":\"<HOME>/.local/state/claude-orchestra/requests/<DATE>-00000000/.work/work/00000000-pkg-fix-2\"}",
               "event": "status",
               "from": "implementing",

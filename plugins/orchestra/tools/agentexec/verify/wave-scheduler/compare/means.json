@@ -1,0 +1,46 @@
+[
+  {
+    "means": "model-check",
+    "packages": ["sched-model"],
+    "files": ["model/sched.qnt", "model/model.py"],
+    "arm": null,
+    "cannot_see": "Plans of more than three packages, and the code: it checks the design."
+  },
+  {
+    "means": "solver",
+    "packages": ["sched-any-size"],
+    "files": ["model/any-size.smt2", "model/any_size.py"],
+    "arm": null,
+    "cannot_see": "The order of events, progress, and the code."
+  },
+  {
+    "means": "replay",
+    "packages": ["sched-replay"],
+    "files": [
+      "../../internal/wave/runner/sched_replay_test.go",
+      "../../internal/wave/runner/sched_support_test.go"
+    ],
+    "arm": "replay",
+    "cannot_see": "Races, because it waits after every step, and runs nobody made."
+  },
+  {
+    "means": "judge",
+    "packages": ["sched-lean", "sched-judge"],
+    "files": [
+      "lean/Sched/Spec.lean",
+      "lean/Sched/Proofs.lean",
+      "lean/Sched/Json.lean",
+      "lean/Main.lean",
+      "../../internal/wave/runner/sched_judge_test.go"
+    ],
+    "arm": "judge",
+    "cannot_see": "A start that should have happened and did not, the order of starts, and cases nobody drew."
+  },
+  {
+    "means": "pbt",
+    "packages": ["sched-overlap"],
+    "files": ["../../internal/wave/runner/sched_overlap_test.go"],
+    "arm": "overlap",
+    "cannot_see": "Everything but the overlap rule."
+  }
+]

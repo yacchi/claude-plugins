@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,6 +66,51 @@ func TestLoadValidation(t *testing.T) {
 	} {
 		if msg := loadErr(t, c.plan, c.specs...); !strings.Contains(msg, c.want) {
 			t.Errorf("%s: %q does not contain %q", c.name, msg, c.want)
+		}
+	}
+}
+
+// `plan verify` needs a git worktree, which a worker's sandbox cannot create,
+// so a package asking for it can never finish.
+func TestLoadRefusesPlanVerify(t *testing.T) {
+	const want = "package a: verification runs `plan verify`, which a sandboxed worker cannot run " +
+		"(it creates a git worktree); put the check in spec_checks and give the package's own tests here"
+	for _, c := range []struct {
+		command string
+		refused bool
+	}{
+		{"agent-exec plan verify", true},
+		{"agent-exec plan verify --plan plan.json", true},
+		{"/usr/local/bin/agent-exec plan verify --plan plan.json", true},
+		{"go run ./cmd/agent-exec plan verify", true},
+		{"go test ./x && agent-exec plan verify", true},
+		{"go build ./x; agent-exec plan verify", true},
+		{"cat plan.json | agent-exec plan verify", true},
+		{"out=$(agent-exec plan verify)", true},
+		{"for p in a b; do agent-exec plan verify --plan $p; done", true},
+		{`"$M/agent-exec" plan verify`, true},
+		{"FOO=1 timeout 60 agent-exec --json plan verify", true},
+		{"! { agent-exec plan verify; }", true},
+		{"go run -race ./cmd/agent-exec plan verify", true},
+		{"agent-exec plan lint", false},
+		{"echo agent-exec plan verify", false},
+		{"grep 'plan verify' file", false},
+		{"grep 'agent-exec plan verify' file", false},
+		{"agent-exec plan verify-foo", false},
+		{"go build ./x", false},
+	} {
+		body, err := json.Marshal(map[string]any{"packages": []any{map[string]any{
+			"id": "a", "spec": "a.md", "cls": "light", "verification": c.command,
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Load(fixture(t, string(body), "a.md"))
+		switch {
+		case c.refused && (err == nil || err.Error() != want):
+			t.Errorf("%q: got %v, want the plan verify finding", c.command, err)
+		case !c.refused && err != nil:
+			t.Errorf("%q: %v", c.command, err)
 		}
 	}
 }
@@ -226,23 +272,6 @@ func TestCriticalPathIsComputedOncePerPlan(t *testing.T) {
 	p.Packages = append(p.Packages, P("C", []string{"B"}, nil, 0))
 	if got := CriticalPath(p); got["A"] != 2 || got["B"] != 1 {
 		t.Fatalf("not recomputed after an appended package: %v", got)
-	}
-}
-
-func TestSummary(t *testing.T) {
-	p := mk(P("A", nil, nil, 0), P("B", []string{"A"}, nil, 0), P("C", []string{"A"}, nil, 0))
-	s := Summary(p, Status{"A": "pending", "B": "integrated"})
-	for _, st := range Statuses {
-		if _, ok := s[st]; !ok {
-			t.Errorf("missing %s", st)
-		}
-	}
-	if s["pending"] != 2 || s["integrated"] != 1 || s["total"] != 3 || s["runnable"] != 1 {
-		t.Fatalf("%v", s)
-	}
-	s = Summary(p, Status{"A": "failed"})
-	if s["failed"] != 1 || s["blocked"] != 2 || s["runnable"] != 0 {
-		t.Fatalf("blocked: %v", s)
 	}
 }
 

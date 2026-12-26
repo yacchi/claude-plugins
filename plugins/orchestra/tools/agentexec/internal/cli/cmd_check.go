@@ -12,6 +12,7 @@ import (
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/checks"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/gitx"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/ledger"
@@ -89,17 +90,6 @@ func splitFilesFlag(s string) []string {
 	return out
 }
 
-func nonBlankLines(s string) []string {
-	var out []string
-	for _, l := range strings.Split(s, "\n") {
-		l = strings.TrimSuffix(l, "\r")
-		if strings.TrimSpace(l) != "" {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
 var checkExit = map[string]int{"pass": 0, "no-checks": 0, "fail": 1, "error": 3, "preexisting": 4}
 
 func runCheck(w io.Writer, o *checkOpts) error {
@@ -143,13 +133,13 @@ func runCheck(w io.Writer, o *checkOpts) error {
 		files = diff.Files
 	default:
 		set := map[string]bool{}
-		if out, err := gitx.Run(tree, "diff", "--name-only", since); err == nil {
-			for _, f := range nonBlankLines(out) {
+		if paths, err := gitx.Paths(tree, "diff", "--name-only", since); err == nil {
+			for _, f := range paths {
 				set[f] = true
 			}
 		}
-		if out, err := gitx.Run(tree, "ls-files", "--others", "--exclude-standard"); err == nil {
-			for _, f := range nonBlankLines(out) {
+		if paths, err := gitx.Paths(tree, "ls-files", "--others", "--exclude-standard"); err == nil {
+			for _, f := range paths {
 				set[f] = true
 			}
 		}
@@ -184,7 +174,7 @@ func runCheck(w io.Writer, o *checkOpts) error {
 		if o.hasTask {
 			ref, _ = isolate.ReadBaseline(tree)
 		}
-		markPreexisting(root, ref, tree, files, cfg, cc, slotDir, results)
+		gate.MarkPreexisting(root, ref, files, cfg, cc, slotDir, results)
 	}
 
 	status := checks.Result{Checks: results}.Status()
@@ -193,58 +183,6 @@ func runCheck(w io.Writer, o *checkOpts) error {
 		return &ExitError{Code: code}
 	}
 	return nil
-}
-
-// markPreexisting re-runs the failed checks at ref in a throwaway worktree
-// and relabels those that fail there too as "preexisting".
-func markPreexisting(root, ref, tree string, files []string, cfg *config.Resolved, cc checks.Config, slotDir string, results []checks.CheckResult) {
-	type failure struct {
-		index int
-		item  checks.Item
-	}
-	var failed []failure
-	unused := append([]checks.Item(nil), cc.Items...)
-	for i, r := range results {
-		if r.Status != "fail" {
-			continue
-		}
-		for pos, it := range unused {
-			if it.Name == r.Name {
-				failed = append(failed, failure{i, it})
-				unused = append(unused[:pos], unused[pos+1:]...)
-				break
-			}
-		}
-	}
-	if ref == "" || len(failed) == 0 {
-		return
-	}
-	tmp, err := os.MkdirTemp("", "orchestra-check-baseline-")
-	if err != nil {
-		return
-	}
-	baseTree := filepath.Join(tmp, "wt")
-	defer func() {
-		_, _ = gitx.Run(root, "worktree", "remove", "--force", baseTree)
-		_, _ = gitx.Run(root, "worktree", "prune")
-		_ = os.RemoveAll(tmp)
-	}()
-	if _, err := gitx.Run(root, "worktree", "add", "--detach", "-q", baseTree, ref); err != nil {
-		return
-	}
-	_, _, _, _ = isolate.CarryDependencies(root, baseTree, cfg.StringList("isolation", "carry_extra"))
-	items := make([]checks.Item, len(failed))
-	for i, f := range failed {
-		items[i] = f.item
-	}
-	base := checks.Run(baseTree, items, checks.Options{
-		Files: files, SlotDir: slotDir, MaxParallel: cc.MaxParallel, RunAll: true, RetryFailedAlone: true,
-	}).Checks
-	for i, f := range failed {
-		if i < len(base) && base[i].Status == "fail" {
-			results[f.index].Status = "preexisting"
-		}
-	}
 }
 
 func absPath(p string) string {

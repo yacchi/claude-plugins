@@ -202,12 +202,21 @@ func Create(root, task string, o CreateOptions) (CreateResult, error) {
 	if o.CarryDeps != nil {
 		carryDeps = *o.CarryDeps
 	}
+	workNote := ""
 	if o.Onto == "" {
 		var excluded []string
 		if !carryDeps {
 			excluded = carryFiles
 		}
-		carryUncommitted(resolved, path, excluded)
+		var err error
+		if workNote, err = carryUncommitted(resolved, path, excluded); err != nil {
+			// A tree without part of the user's work would pass for the whole of it.
+			reason := "could not carry your uncommitted work into " + branch + ": " + err.Error()
+			if _, why := discard(resolved, path, branch); why != "" {
+				reason += "; " + why
+			}
+			return CreateResult{Status: "error", Reason: reason}, nil
+		}
 		// The user's state becomes the baseline, so every later diff shows
 		// the worker's changes and nothing else. A store a gtr hook or copy
 		// put into the tree must not enter it either.
@@ -247,6 +256,7 @@ func Create(root, task string, o CreateOptions) (CreateResult, error) {
 		res.Carried, res.CarryMethod, res.AlreadyPresent, res.CarryNote = CarryDependencies(resolved, path, o.CarryExtra)
 		res.CarriedFiles = carryLocalFiles(resolved, path, carryFiles)
 	}
+	res.CarryNote = joinNote(workNote, res.CarryNote)
 	// The ignored surface exactly as the worker receives it.
 	_ = writeCreatedIgnored(path, ignoredDigest(IgnoredEntries(path)))
 

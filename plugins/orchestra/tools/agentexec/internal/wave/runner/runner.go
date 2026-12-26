@@ -40,6 +40,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
 // Options are the `wave run` options. A nil pointer is "not given".
@@ -110,10 +111,15 @@ type Deps struct {
 	Sleep func(seconds float64)
 	// Stderr receives progress lines (max-in-flight, plan warnings, ui).
 	Stderr io.Writer
+
+	// resting is told when the scheduler begins to wait for its jobs, and gets
+	// nil when it goes on (tests).
+	resting func(*rest)
 }
 
 // Report is the end-of-run report. A Status of "error" (with Kind "plan",
-// "environment" or "uncommitted") means the loop never started.
+// "environment" or "uncommitted") means the loop never started, or that the
+// wave's state could no longer be read or written and the run gave up.
 type Report struct {
 	Status         string
 	Reason         *string
@@ -128,6 +134,8 @@ type Report struct {
 	Blocked        []string
 	FlakyTests     []FlakyTest
 	Merge          *isolate.MergeResult // the end-of-run merge; nil when none ran
+	// Carry names the packages that left notes nobody has dealt with yet.
+	Carry []state.CarryNote
 }
 
 // NeedRef is one need in the report.
@@ -151,13 +159,13 @@ func orEmpty[T any](s []T) []T {
 
 func (r Report) MarshalJSON() ([]byte, error) {
 	if r.Status == "error" {
-		return fsutil.MarshalJSON(map[string]any{"status": r.Status, "reason": deref(r.Reason), "kind": r.Kind})
+		return fsutil.MarshalJSON(r.withCarry(map[string]any{"status": r.Status, "reason": deref(r.Reason), "kind": r.Kind}))
 	}
 	var merge any
 	if r.Merge != nil {
 		merge = *r.Merge
 	}
-	return fsutil.MarshalJSON(map[string]any{
+	return fsutil.MarshalJSON(r.withCarry(map[string]any{
 		"status":          r.Status,
 		"reason":          deref(r.Reason),
 		"waves":           r.Waves,
@@ -170,7 +178,15 @@ func (r Report) MarshalJSON() ([]byte, error) {
 		"blocked":         orEmpty(r.Blocked),
 		"flaky_tests":     orEmpty(r.FlakyTests),
 		"merge":           merge,
-	})
+	}))
+}
+
+// withCarry adds the notes to a report's object, only when there are any.
+func (r Report) withCarry(o map[string]any) map[string]any {
+	if len(r.Carry) > 0 {
+		o["carry"] = r.Carry
+	}
+	return o
 }
 
 func deref(s *string) any {
@@ -201,7 +217,11 @@ func ExitCode(r Report) int {
 // FormatText is the `--text` report.
 func FormatText(r Report) string {
 	if r.Status == "error" {
-		return "wave run error: " + derefOr(r.Reason, "unknown")
+		text := "wave run error: " + derefOr(r.Reason, "unknown")
+		if line := state.CarryLine(r.Carry); line != "" {
+			text += "\n  " + line
+		}
+		return text
 	}
 	line := fmt.Sprintf("wave run %s  waves=%d", r.Status, r.Waves)
 	if r.Reason != nil && *r.Reason != "" {
@@ -238,6 +258,9 @@ func FormatText(r Report) string {
 	}
 	if r.Approvals > 0 {
 		lines = append(lines, fmt.Sprintf("  approvals: %d pending — agent-exec approvals --state %s", r.Approvals, r.State))
+	}
+	if line := state.CarryLine(r.Carry); line != "" {
+		lines = append(lines, "  "+line)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -278,11 +301,20 @@ func Run(ctx context.Context, o Options, d Deps) (Report, int) {
 	rep := r.report()
 	if r.opts.Merge && rep.Status == "done" && len(rep.Needs) == 0 && len(rep.Pending) == 0 && len(rep.Blocked) == 0 {
 		r.collectIntegrated()
-		m := r.mergeIntegration()
-		r.landAssembly(&m)
-		// a merge or land that failed adds a need, so the report is built again
-		rep = r.report()
-		rep.Merge = &m
+		// A mark can hand a package back at any moment: look right before each step.
+		if r.allIntegrated() {
+			m := r.mergeIntegration()
+			if r.allIntegrated() {
+				r.landAssembly(&m)
+			} else {
+				r.emit("land", "", map[string]any{"status": "skipped", "reason": "a package was handed back during the merge"})
+			}
+			// a merge or land that failed adds a need, so the report is built again
+			rep = r.report()
+			rep.Merge = &m
+		} else {
+			rep = r.report()
+		}
 	}
 	sw.finish(rep)
 	if rep.Status == "done" {
@@ -333,7 +365,10 @@ func (r *runner) mergeIntegration() isolate.MergeResult {
 // back with `wave mark ready` was never collected, and a read such as `cmp`
 // stamps activity. A fresh writer lease still keeps its tree.
 func (r *runner) collectIntegrated() {
-	st := r.store.Snapshot()
+	st, ok := r.load()
+	if !ok {
+		return
+	}
 	for _, pkg := range r.plan.Packages {
 		ps := st.Packages[pkg.ID]
 		if ps == nil || ps.Status != "integrated" {

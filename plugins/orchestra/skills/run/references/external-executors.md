@@ -276,18 +276,18 @@ function parseExternalVerdict(text) {
       const v = JSON.parse(braced[0])
       if (typeof v.pass === 'boolean') {
         return { pass: v.pass, summary: String(v.summary ?? ''), feedback: v.feedback ?? [],
-                 tests_kept: v.tests_kept ?? [], tests_loc_added: v.tests_loc_added,
-                 impl_loc_changed: v.impl_loc_changed }
+                 missing_properties: v.missing_properties ?? [], optional_hardening: v.optional_hardening ?? [],
+                 new_family: v.new_family ?? false }
       }
     } catch (_) { /* パース失敗 → 下の安全側フォールバックへ */ }
   }
   // JSONを取り出せなかった = レビューが形式に従わなかった。安全側に倒して
   // pass=false + 生テキスト先頭をsummaryに入れて返し、retry/降格判断はループ側に委ねる。
-  return { pass: false, summary: 'unparseable external verdict: ' + text.slice(0, 500), feedback: [] }
+  return { pass: false, summary: 'unparseable external verdict: ' + text.slice(0, 500), feedback: [], missing_properties: [] }
 }
 ```
 
-外部エグゼキュータのindependent-reviewに渡すプロンプト末尾の指示例: 『Reply with ONLY a JSON object of the form {"pass": boolean, "summary": string, "feedback": [{"case","expected","actual"}]}. Output nothing else — no prose, no explanation.』
+外部エグゼキュータのindependent-reviewに渡すプロンプト末尾の指示例: 『Reply with ONLY a JSON object of the form {"pass": boolean, "summary": string, "feedback": [{"id","family","case","expected","actual","cites"}], "missing_properties": [{"requirement","statement","example"}]}. Output nothing else — no prose, no explanation.』 `family` is one of intent, security, cost, policy. `cites` names what the work goes against; a finding without it is not a finding.
 
 ## 5. `agent-exec config` / `route` / `dispatch` (追加サブコマンド)
 

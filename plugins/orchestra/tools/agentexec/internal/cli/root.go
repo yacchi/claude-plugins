@@ -124,6 +124,7 @@ func newRoot() *cobra.Command {
 		newPlanCmd(),
 		newAdviseCmd(),
 		newRunEndCmd(),
+		newGateCmd(),
 	)
 	root.SetHelpCommand(&cobra.Command{
 		Use:    "help [command]",

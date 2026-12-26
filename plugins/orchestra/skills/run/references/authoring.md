@@ -25,17 +25,11 @@ For tasks with modest design latitude, call `dispatchClass('standard', workerPro
 
 ## 2. Shortening the critical path
 
-### 5.1 Shorten the per-task critical path — overlap authoring
+### 5.1 Shorten the per-task critical path: author the checks early
 
-`pipeline()` already runs tasks concurrently, so the latency you actually feel is not "tasks aren't parallel" — it is (a) the **sequential `work → verify → retry` chain inside a single task**, and (b) **barriers that serialize work with no real dependency** (§5.2). This subsection cuts (a).
+`pipeline()` already runs tasks concurrently, so the latency you feel is not "tasks aren't parallel". It is (a) the **sequential work → gate → review chain inside a single task**, and (b) **barriers that serialize work with no real dependency** (§5.2). This subsection cuts (a).
 
-**Overlap adversarial-test authoring with implementation, and author once.** §7 measured that the review pass's dominant cost is *authoring* adversarial tests — and those tests derive from the **spec, not the implementation** (the `formatBytes(1048575) → "1 MiB"` boundary test that caught the PoC bug is fully spec-derivable). So author them *concurrently with* the first implementation, and author them **once** — the spec doesn't change across retries, only the implementation does. Each verify step then merely *runs* the pre-authored tests plus a whitebox glance, which is cheap. The pre-authored tests are exactly `orchestra-review`'s probes — one per likely implementation mistake, at least 3 hypotheses — only their authoring moves earlier. They are still probes, not deliverables: the gate that PASSes keeps only those that found a defect and deletes the rest, reporting the survivors in `tests_kept` (`SKILL.md` §6 rule 8).
-
-**The pipeline does this by default.** `workflows/pipeline.js`'s `runTask()` starts `authorProbes()` — a Sonnet `agent()` given only the contract file and the verifier's list of mistakes — in the same breath as the round-1 dispatch, without awaiting it, and awaits it only right before the gate-1 review. It writes throwaway probes to `task.probeDir` (outside every worktree, laid out by repo-relative path) and returns `{files, mistakes}`; `firstGatePrompt()` hands the reviewer that list with "copy them into the tree, run them first, delete them before finishing; keep a probe only if it found a defect" plus a hard 12-invocation budget. Re-gates keep the 6-invocation incremental mode and get no probes. `noProbes: '<reason>'` skips the author; a null or failed author only means gate 1 runs without probes. Why the default: review was 28% of the critical path in measured runs (median 98 s, max 493 s, only 36% of it tool time), and the overlap, documented as an option, was used in 0 of 9 runs. No cache-priming step is needed alongside it: pi already hits its prompt cache ~89% of the time (65-96% on resumed corrections). A task that returns before any review (needs-permission, `ESCALATE` at deep, a FAIL with no findings) leaves its probe author running unawaited — an accepted cost: awaiting it on those paths would put it back on the critical path.
-
-**Note the interaction with §11.2.** Pre-authored tests make the *sweep* cheaper, not optional: the reviewer still classifies each finding by family and checks sibling sites, it just does so against a suite it already has rather than one it writes mid-gate. That is precisely the combination that keeps the whole task inside two gates.
-
-For a change so small that its review is a single obvious assertion, set `noProbes: '<reason>'` and skip the probe author.
+What is authored early is the **property**, its judge or model, and its PBT. They are written in planning's verify-and-freeze stage, from the spec and not from the implementation. They are written **once**: the spec does not change across retries, only the implementation does. The gate runs the verification command each round, and the review is one judgement pass over what no machine can check.
 
 ### 5.2 Never serialize independent work behind a barrier
 
@@ -49,15 +43,27 @@ The most common reason an orchestration "feels sequential" is a barrier — a `p
 
 `pipeline()`/`parallel()` run at most `min(16, cores − 2)` agents at once, but the run's wall clock is its longest single chain. In 7 measured runs the longest task was 89-100% of the wall clock in 5 of them (Opus deep workers, 310-1898 s), only 1-4 of 16 slots were ever used, and in 3 runs the last task ran alone for 50-76% of the run. Splitting that long pole into 2-3 tasks by file ownership would have cut those runs by 48-64%. Per-task fixed overhead on its own chain is ~45-65 s (relay ~16 s, spawn 2-3 s, smallest review 21-47 s) and does not add across parallel tasks, so the target is **120-300 s of worker time per task**.
 
-This is a mechanism, not advice: `sizeGate()` in `workflows/pipeline.js` runs before any dispatch and checks every task's `files_owned` (non-empty array of repo-relative paths, test files included, trailing `/` = directory prefix) and `est_seconds` (integer). Missing either, `est_seconds > 300`, or more than 3 owned paths (`agent-exec wave lint`'s threshold) is a violation, and **any** violation makes the script return `{sizeGate: 'failed', violations: [{id, problems, hint}]}` with nothing dispatched — a failed script costs seconds, a long pole costs the run. The bounded escape hatch is `allowLarge: '<reason>'`: it waives the size checks for that task, is logged, and is echoed in that task's result so the waiver stays visible. A missing `probeDir` (without `noProbes`) is also reported there; `allowLarge` does not waive it.
+This is a mechanism, not advice: `sizeGate()` in `workflows/pipeline.js` runs before any dispatch and checks every task's `files_owned` (non-empty array of repo-relative paths, test files included, trailing `/` = directory prefix) and `est_seconds` (integer). Missing `files_owned`, `est_seconds`, `verification` or `reviewBrief`, `est_seconds > 300`, or more than 3 owned paths (`agent-exec wave lint`'s threshold) is a violation, and **any** violation makes the script return `{sizeGate: 'failed', violations: [{id, problems, hint}]}` with nothing dispatched — a failed script costs seconds, a long pole costs the run. The bounded escape hatch is `allowLarge: '<reason>'`: it waives the size checks for that task, is logged, and is echoed in that task's result so the waiver stays visible. `allowLarge` waives the size checks only: `verification` and `reviewBrief` are required, and `allowLarge` does not waive them.
 
 Splitting helps *only* where file ownership is genuinely disjoint — a split that introduces a cross-task dependency just re-adds the barrier §5.2 told you to avoid. If a task cannot be split that way, say so in `allowLarge`.
 
-### 5.4 The ownership pre-check: a FAIL that needs no reviewer
+### 5.4 The gate: a FAIL that needs no reviewer
 
-`files_owned` is also checked after the work. After each work round that returns normally (not `ESCALATE`, `NEEDS-PERMISSION` or `RUNAWAY`), `strayPaths()` spends one haiku relay hop on `agent-exec isolate diff --task <id> --names-only --no-collect` and compares its `files` with `files_owned`: exact match, or a directory prefix for an entry ending in `/` (a trailing `/**` glob reads the same way), so `src/` owns `src/x` but not `src2/x`; paths under `.orchestra/` are ignored. Any path outside ownership skips the reviewer entirely: `ownershipVerdict()` builds a FAIL with one finding per stray path (`family: 'ownership'`, `cited_contract: 'files_owned'`, `expected: 'only files_owned change'`, `actual: <path>`), and it goes through `writeCorrectionPacket()` like any review FAIL, consuming the gate. Since no review ran, the next review is the full first-gate one (with the probes), not a re-gate. The check never blocks: no `files_owned`, a preimplemented tree, or a failed/unparsable hop logs and falls through to the normal review.
+After each work round that returns normally (not `ESCALATE`, `NEEDS-PERMISSION` or `RUNAWAY`), the round runs one gate:
 
-**Why `--no-collect`.** A plain `isolate diff` marks the reported content collected. On the common PASS path — the reviewer copies its probes in, finds nothing, deletes them — the tree is then byte-identical to what the pre-check collected, and the run-end `isolate sweep` would remove the worktree and its branch before you ever took the diff. `--no-collect` reports without touching the collected marker, so the sweep keeps the tree.
+```text
+agent-exec gate --task ID --owned PATH[,PATH...] [--frozen PATH[,PATH...]] [--run CMD]
+```
+
+It prints one JSON line with `status` `pass`, `fail`, `error` or `running`, and findings `{id, family, case, expected, actual, cites}`. A trailing `/` on a path is a directory.
+
+- `ownership` (a path changed outside `files_owned`) and `frozen` (a frozen file changed) are all reported. They stop the gate before any command runs.
+- `verification` (the task's command failed) runs the exact command given in the task's tree. It names the touched packages' tests, never the full suite.
+- `checks` (a configured check failed that did not fail at the tree's baseline) compares each check with the tree's baseline.
+
+A red gate runs no review. Its findings go to the implementer as the correction packet, and no review is used up. A task gets at most 3 red gates; the third returns `needsInstructor`. The same family red twice running bumps the class. A gate error or an unreadable reply gets one more try, then `needsInstructor` with "gate could not run: <reason>". Never a review without a green gate.
+
+The gate never resets, cleans or marks the tree collected. It replaces the ownership pre-check.
 
 ## 3. Prompt density (`SKILL.md` §6)
 
@@ -70,7 +76,7 @@ Worker and verifier prompts are read by cheap models, not humans. They owe nothi
 
 - **Do NOT compress the spec.** The `formatBytes(1048575) → "1 MiB"` boundary example (requirement 1 above) cannot lose a character without losing meaning, and the one example you delete to save tokens is exactly where §7's rounding-carry class of bug hides. Enumerated I/O examples, boundary values, and the verification command are compression-exempt.
 - **Reduce variance with structure, not with prose compression.** Terse natural language is *more* ambiguous, not less. When you want to pin down behaviour and kill wording drift, reach for tables, enumerated example rows, and the response `schema` — structure removes ambiguity; dropping particles adds it.
-- **Do NOT compress worker/verifier *output*.** It is already lean: the verdict is forced into `VERDICT_SCHEMA` JSON and code/log/diff pasting is already forbidden (§6-3). The review pass's main output is adversarial *test code*, which does not compress. Light-class workers (Claude Haiku first, pi Luna/medium as fallback) think little at their cheapest effort setting, so the thinking-inflation risk is low there — but never ask the Sonnet reviewer to write tersely at the cost of the tests it authors.
+- **Do NOT compress worker/verifier *output*.** It is already lean: the verdict is forced into `VERDICT_SCHEMA` JSON, with each finding's `cites`, and code/log/diff pasting is already forbidden (§6-3). The review's output is findings with citations in `VERDICT_SCHEMA`; it authors no tests. Light-class workers (Claude Haiku first, pi Luna/medium as fallback) think little at their cheapest effort setting, so the thinking-inflation risk is low there.
 
 Rule of thumb: **strip everything a human would want and a machine does not; keep every concrete fact the worker must reproduce exactly.**
 
@@ -82,15 +88,15 @@ When a spec defines a sort or ranking over a domain ordering (priority, severity
 
 
 
-From the measured PoC (3 tasks in parallel, 8 agents, 4 min 23 s, 246k total subagent tokens):
+From the measured PoC of July 2026 (3 tasks in parallel, 8 agents, 4 min 23 s, 246k total subagent tokens; the reviewer then wrote its own tests):
 
 - **4 `light`-class (Haiku) implementations**: 9,638 output tokens total. **4 Sonnet `review` passes**: 19,135 output tokens total. Review passes consume roughly 2x the implementation's output tokens — the main cost is authoring adversarial tests.
 - **The instructor consumed zero tokens during execution.** What came back to the instructor was ~2KB of structured JSON.
-- **Review value, demonstrated (formatBytes task):** all 11 of the implementation's self-written tests passed, but they didn't cover boundary values. The review pass's added adversarial test caught a rounding-carry bug (`1048575` → returned `"1024 KiB"`; correct is `"1 MiB"`). One feedback-driven retry fixed it and passed.
+- **Review value, demonstrated (formatBytes task):** all 11 of the implementation's self-written tests passed, but they didn't cover boundary values. In that PoC, the review pass's added adversarial test caught a rounding-carry bug (`1048575` → returned `"1024 KiB"`; correct is `"1 MiB"`). One feedback-driven retry fixed it and passed.
 
-That 2x buys defect detection, not permanent test assets: the PoC reviewer's value was the finding, not the file. Observed: a 3-task run landed 1,050 test lines for 340 implementation lines, and 134 of them were deletable with every suite still green — which is why `SKILL.md` §7 has you read `tests_loc_added / impl_loc_changed` on every PASS.
+That 2x buys defect detection, not permanent test assets: the PoC reviewer's value was the finding, not the file. Observed in July 2026: a 3-task run landed 1,050 test lines for 340 implementation lines, and 134 of them were deletable with every suite still green.
 
-Conclusion: adversarial review costs ~2x tokens but catches bugs that the implementation's self-attested tests structurally cannot. Skip review only for tasks whose review procedure is completely self-evident and low-risk.
+Conclusion (July 2026): adversarial review cost ~2x tokens and caught bugs that the implementation's self-attested tests structurally cannot. The rounding-carry bug the reviewer caught then is now the job of a property or a contract test, written from the spec before round 1. A package that declares `existing_checks` has no such net. Skip review only for tasks whose review procedure is completely self-evident and low-risk.
 
 ## 5. Fallback (environments without the Workflow tool)
 
@@ -104,7 +110,8 @@ Instructor (Fable/Opus)
        └─ orchestra-delegate itself dispatches each round detached (`dispatch prepare` → `--detach` → `dispatch wait` hops)
             (no relay needed - it already has Bash) - whatever route resolves (Claude Haiku first, pi as fallback); orchestra-light/haiku
             only on that call's own "delegate" fallback, never launched directly
-       └─ orchestra-delegate internally launches orchestra-review (sonnet) via the Agent tool
+       └─ orchestra-delegate runs `agent-exec gate` after each round; a red gate goes back to the implementer without a review
+       └─ only on a green gate, orchestra-delegate internally launches orchestra-review (sonnet) via the Agent tool
        └─ on FAIL, orchestra-delegate re-dispatches a self-contained correction packet
             to a FRESH worker and runs one incremental re-gate (cap: 2 gates, §11)
   └─ instructor receives only the structured verdict from orchestra-delegate

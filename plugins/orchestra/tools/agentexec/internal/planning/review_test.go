@@ -152,6 +152,38 @@ func TestRunReviewParsesProseAndNormalizesSeverity(t *testing.T) {
 	}
 }
 
+func TestRunReviewKeepsPropertySecurityCostAndPolicyKinds(t *testing.T) {
+	planPath := reviewTestPlan(t)
+	answer := `{"findings": [
+  {"severity": "minor", "kind": "property", "packages": ["a"], "detail": "P2 misses the user's limit"},
+  {"severity": "minor", "kind": "security", "packages": ["a"], "detail": "the worker reads the token"},
+  {"severity": "minor", "kind": "cost", "packages": ["a"], "detail": "a formal check buys nothing here"},
+  {"severity": "minor", "kind": "policy", "packages": ["a"], "detail": "the brief writes a personal path"}
+]}`
+	reviewFakes(t, reviewOK(answer))
+
+	out, err := RunReview(reviewTestConfig("xhigh"), planPath, ReviewOptions{Repo: t.TempDir()}, time.Unix(1_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["status"] != "done" || out["structural"] != 0 || out["findings"] != 4 || out["decision"] != "accept" {
+		t.Fatalf("printed %v, want done, 0 structural of 4 findings, accept", out)
+	}
+	var file reviewFile
+	if err := fsutil.ReadJSONFile(ReviewPath(planPath), &file); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"property", "security", "cost", "policy"}
+	if len(file.Findings) != len(want) {
+		t.Fatalf("review.json holds %d findings, want %d: %+v", len(file.Findings), len(want), file.Findings)
+	}
+	for i, kind := range want {
+		if file.Findings[i].Kind != kind {
+			t.Fatalf("finding %d kind = %q, want %q", i, file.Findings[i].Kind, kind)
+		}
+	}
+}
+
 func TestRunReviewNoRedoWhenNotPossible(t *testing.T) {
 	structural := `{"findings": [{"severity": "structural", "kind": "split", "detail": "too big"}]}`
 	cases := []struct {

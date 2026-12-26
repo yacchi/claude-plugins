@@ -40,6 +40,7 @@ type EnsureResult struct {
 	Head        string   // EnsureIntegration only: its HEAD
 	Checkout    string   // uncommitted: the checkout looked at
 	Reason      string   // uncommitted | error
+	Note        string   // ready: work of the checkout that this call left out of the assembly
 }
 
 func (r EnsureResult) MarshalJSON() ([]byte, error) {
@@ -54,6 +55,9 @@ func (r EnsureResult) MarshalJSON() ([]byte, error) {
 	o := map[string]any{
 		"status": r.Status, "request": r.Request, "dir": r.Dir, "assembly": r.Assembly, "task": r.Task,
 		"uncommitted": r.Uncommitted, "files": nonNil(r.Files), "created": nonNil(r.Created),
+	}
+	if r.Note != "" {
+		o["note"] = r.Note
 	}
 	if r.Into != "" {
 		o["into"] = r.Into
@@ -266,7 +270,9 @@ func ensureAssembly(rootDir string, open []Request, resolved, common, uncommitte
 	if created {
 		made = []string{"assembly"}
 	}
-	return readyEnsure(req, rr, made), nil
+	ready := readyEnsure(req, rr, made)
+	ready.Note = res.CarryNote
+	return ready, nil
 }
 
 // checkAssembly is CheckAssembly under the request lock: the existing

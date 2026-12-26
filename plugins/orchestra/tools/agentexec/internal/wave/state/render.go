@@ -149,7 +149,7 @@ func RenderStatus(st *State, now float64, o RenderOptions) string {
 	running := 0
 	for _, p := range st.Packages {
 		counts[p.Status]++
-		if InFlight(p.Status) {
+		if InFlight(p.ChosenBy()) {
 			running++
 		}
 	}
@@ -208,7 +208,7 @@ func RenderStatus(st *State, now float64, o RenderOptions) string {
 			files = strconv.Itoa(c.(int)) + "*"
 		}
 		row := fmt.Sprintf("  %s  %s  %s  %s  %s  %d", id, p.Status, formatElapsed(now-since), executor, files, p.Attempts)
-		if o.RunnerGone && InFlight(p.Status) {
+		if o.RunnerGone && InFlight(p.ChosenBy()) {
 			row += "  (interrupted)"
 		}
 		if title, ok := o.PlanTitles[id]; ok {

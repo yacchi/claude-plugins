@@ -334,3 +334,101 @@ func TestNoPendingApprovalIsExit2WithoutAudit(t *testing.T) {
 		t.Error("an unknown item was audited")
 	}
 }
+
+// needsWithoutNeed watches the wave until stop closes and counts the moments in
+// which a package is in needs and nothing says why.
+func (f *fixture) needsWithoutNeed(stop chan struct{}) chan int {
+	out := make(chan int, 1)
+	go func() {
+		bad := 0
+		for {
+			select {
+			case <-stop:
+				out <- bad
+				return
+			default:
+			}
+			if st, err := f.store.Load(); err == nil && st.Packages["A"].Status == "needs" && len(st.Needs) == 0 {
+				bad++
+			}
+		}
+	}()
+	return out
+}
+
+func TestAHandBackIsOneChangeOfTheState(t *testing.T) {
+	for name, decide := range map[string]func(f *fixture) error{
+		"path": func(f *fixture) error {
+			f.permissionNeed("A", "/x/y", "/x")
+			_, err := f.decide("path:A:"+f.ids()[0][len("path:A:"):], "deny", "r")
+			return err
+		},
+		"await": func(f *fixture) error {
+			f.dialog("A", "herdr")
+			if code, msg := AwaitPackage(f.statePath, "A"); code != 0 {
+				return errors.New(msg)
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			stop := make(chan struct{})
+			seen := f.needsWithoutNeed(stop)
+			for range 40 {
+				if err := decide(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(stop)
+			if bad := <-seen; bad > 0 {
+				t.Errorf("A was in needs without a need %d times", bad)
+			}
+		})
+	}
+}
+
+// damagedAfterTheKeys is a dialog whose answer damages the state.
+type damagedAfterTheKeys struct {
+	*fakeDialog
+	f *fixture
+}
+
+func (d damagedAfterTheKeys) SendKeys(terminal, key, name string) error {
+	_ = os.WriteFile(d.f.statePath, []byte("{ damaged"), 0o644)
+	return d.fakeDialog.SendKeys(terminal, key, name)
+}
+
+// An unreadable state is an error, not a wave in which nobody waits.
+func TestAnUnreadableStateIsAnError(t *testing.T) {
+	f := newFixture(t)
+	tree := f.dialog("A", "herdr")
+	d := damagedAfterTheKeys{&fakeDialog{sessions: map[string]*host.Session{"A": {Pkg: "A", Terminal: "t-A", Worktree: tree}}}, f}
+	_, err := f.decide("dialog:A", "allow", "r", Env{Dialog: func() DialogHost { return d }})
+	var de *DecisionError
+	if !errors.As(err, &de) || de.Code != 3 || !strings.Contains(de.Msg, f.statePath) {
+		t.Errorf("dialog: %v", err)
+	}
+	if code, msg := AwaitPackage(f.statePath, "A"); code != 3 || !strings.Contains(msg, f.statePath) {
+		t.Errorf("await: %d %s", code, msg)
+	}
+	item := &Item{Kind: "net", Host: "new.example.com", Packages: []PkgRef{{ID: "A"}}}
+	if _, de := decideNet(f.cfg, f.statePath, item, "deny", "r", "me"); de == nil || de.Code != 3 || !strings.Contains(de.Msg, f.statePath) {
+		t.Errorf("net: %v", de)
+	}
+	item = &Item{Kind: "path", Pkg: "A", Path: "/x/y"}
+	if _, de := decidePath(f.cfg, f.statePath, item, "deny", "r", "me"); de == nil || de.Code != 3 {
+		t.Errorf("path: %v", de)
+	}
+}
+
+// A decision that comes after the package was handed back leaves it alone.
+func TestADecisionAfterAHandBackMovesNothing(t *testing.T) {
+	f := newFixture(t)
+	_ = f.store.SetStatus("A", "implementing", "", nil)
+	resumed, de := decidePath(f.cfg, f.statePath, &Item{Kind: "path", Pkg: "A", Path: "/x/y"}, "deny", "r", "me")
+	if de != nil || len(resumed) != 0 {
+		t.Errorf("%v %v", resumed, de)
+	}
+	same(t, "status", f.store.Snapshot().Packages["A"].Status, "implementing")
+}

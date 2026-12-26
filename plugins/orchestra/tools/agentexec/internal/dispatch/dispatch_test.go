@@ -243,6 +243,24 @@ func TestSummarizeCountsCodePoints(t *testing.T) {
 	}
 }
 
+func TestSummarizeKeepsTheSuspicions(t *testing.T) {
+	section := "**Suspicions:**\n- " + strings.Repeat("あ", 500) + " | b | c | open\n- d | e | f | open"
+	long := strings.Repeat("x", 600) + "\n"
+	for _, c := range []struct {
+		answer, want string
+		truncated    bool
+	}{
+		{long + section, strings.Repeat("x", 400) + "\n" + section, true},
+		{"short\n" + section, "short\n" + section, false},
+		{long + "no suspicions were found\n", strings.Repeat("x", 400), true},
+	} {
+		out := Summarize(map[string]any{"answer": c.answer})
+		if _, flag := out["answer_truncated"]; out["answer"] != c.want || flag != c.truncated {
+			t.Errorf("truncated=%v answer=%q", flag, out["answer"])
+		}
+	}
+}
+
 func TestExtractJSONObject(t *testing.T) {
 	cases := map[string]bool{
 		`{"status": "ok"}`:                         true,

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/statusfile"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
 
@@ -31,6 +32,7 @@ type statusWriter struct {
 	wrote time.Time
 
 	warned bool
+	last   state.State // the last state that could be read
 	stop   chan struct{}
 	done   chan struct{}
 }
@@ -93,7 +95,7 @@ func (s *statusWriter) finish(rep Report) {
 	<-s.done
 	status := "done"
 	switch {
-	case rep.Status == "stopped":
+	case rep.Status != "done":
 		status = "stopped"
 	case len(rep.Needs) > 0:
 		status = "needs"
@@ -116,7 +118,12 @@ func (s *statusWriter) write(final string) {
 	now := time.Now()
 	s.wrote = now
 
-	st := s.r.store.Snapshot()
+	// An unreadable state is no wave without packages: show what was last known.
+	st, err := s.r.store.Load()
+	if err != nil {
+		st = s.last
+	}
+	s.last = st
 	pr := watch.Compute(s.r.statePath, &st, wallClock(), nil)
 	if usd, ok := s.r.runCost(); ok {
 		pr.CostUSD = &usd
@@ -170,7 +177,7 @@ func (s *statusWriter) write(final string) {
 		StartedAt: s.startedAt, UpdatedAt: now.Unix(), EndedAt: endedAt,
 		PID: os.Getpid(), State: s.r.statePath,
 	}
-	err := s.store.WriteRun(run)
+	err = s.store.WriteRun(run)
 	if err == nil {
 		_, err = s.store.Rebuild(now)
 	}

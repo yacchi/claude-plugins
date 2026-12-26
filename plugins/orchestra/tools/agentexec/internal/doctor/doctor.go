@@ -1,7 +1,8 @@
 // Package doctor builds the readiness report behind `agent-exec doctor`: shim,
-// permission rule, build, resolved config, per-executor readiness, a routing
-// preview, cooldowns, subscription usage limits, the sandbox, the hosts'
-// network view, and which of orchestra's hooks ran in the current session.
+// permission rule, build, resolved config, per-executor readiness, the formal
+// verification tools, a routing preview, cooldowns, subscription usage limits,
+// the sandbox, the hosts' network view, and which of orchestra's hooks ran in
+// the current session.
 package doctor
 
 import (
@@ -14,6 +15,7 @@ import (
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/cooldown"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/formal"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/fsutil"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/hookrun"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host/herdr"
@@ -54,6 +56,7 @@ type Report struct {
 	UserConfig map[string]any
 	CLINetwork any
 	Hooks      map[string]any
+	Formal     map[string]any // the formal verification tools, for plans that name them
 }
 
 // Build gathers the report. cfgErr is the error from config.Resolve; the
@@ -154,6 +157,7 @@ func Build(cfg *config.Resolved, cfgErr error) Report {
 		},
 		CLINetwork: srt.CLINetwork(dcfg, cwd),
 		Hooks:      hooksSection(),
+		Formal:     formal.Section(),
 	}
 	if ok {
 		for _, cls := range previewClasses {
@@ -184,6 +188,7 @@ func (r Report) Object() map[string]any {
 		"user_config":  r.UserConfig,
 		"cli_network":  r.CLINetwork,
 		"hooks":        r.Hooks,
+		"formal_tools": r.Formal,
 	}
 	if r.PnpmGVS != nil {
 		out["pnpm_gvs"] = r.PnpmGVS
