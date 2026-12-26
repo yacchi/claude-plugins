@@ -74,6 +74,7 @@ const PACKAGE = {
     files_owned: { type: 'array', items: { type: 'string' } },   // tight: over-broad globs serialize the schedule
     est_seconds: { type: 'number', minimum: 1, maximum: 300 }, // larger: split, never allowLarge
     verification: { type: 'string' },            // the exact commands: the touched packages' tests only
+                                                 // Never `plan verify`: it creates a git worktree, which a sandboxed worker cannot, so loading the plan refuses it (put the check in spec_checks).
     brief: { type: 'string' },                   // what to read, with file:line ranges
     risks: { type: 'array', items: { type: 'string' } },         // likely mistakes
     interfaces: { type: 'array', items: { type: 'string' } },    // ids from the top-level interfaces list

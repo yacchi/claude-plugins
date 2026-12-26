@@ -29,7 +29,7 @@ The instructor gives you: the user's goal; the user's constraints and prohibitio
    - `depends_on`: only where a package needs another package's CODE. An interface you can freeze is not a dependency: freeze it as an interface file (rule 6).
    - `cls`: `light` (fully prescribed), `standard` (modest latitude), `deep` (real design latitude).
    - `est_seconds`: your estimate of worker time, ≤ 300. Larger → split by file ownership. Never `allowLarge`.
-   - `verification`: the touched packages' tests only (e.g. `go test -count=1 ./internal/foo/...`), never the full suite — that runs once after integration.
+   - `verification`: the touched packages' tests only (e.g. `go test -count=1 ./internal/foo/...`), never the full suite — that runs once after integration. Never `plan verify` either: a sandboxed worker cannot create its git worktree, so `plan lint` rejects it (put that check in `spec_checks`).
    - `brief`: what the package changes and why, 2-8 lines, with the file:line ranges a spec writer must read — it reads those lines, not the repo.
    - `risks`: the implementation mistakes most likely here, one per entry (the spec writer turns them into tests); `[]` when there are none.
    - `interfaces`: the ids of the frozen interfaces the package produces. For an interface it only consumes, do not list it: quote in the brief the lines it relies on, with the interface file's path. `plan lint` rejects a package whose listed interfaces plus a 60-line body pass 150 lines.

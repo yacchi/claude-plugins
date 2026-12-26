@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,24 @@ import (
 
 // ValidCls are the dispatch classes a package may name.
 var ValidCls = []string{"light", "standard", "deep"}
+
+// runsPlanVerify reports whether a command line calls `agent-exec plan verify`,
+// however the binary is named. A quoted path is the word _.
+func runsPlanVerify(command string) bool {
+	for _, w := range slot.Commands(command) {
+		w = slices.DeleteFunc(w, func(x string) bool { return strings.HasPrefix(x, "-") })
+		if len(w) > 2 && w[0] == "go" && w[1] == "run" {
+			w = w[2:]
+		}
+		if len(w) < 3 || w[1] != "plan" || w[2] != "verify" {
+			continue
+		}
+		if head := path.Base(w[0]); head == "agent-exec" || head == "_" {
+			return true
+		}
+	}
+	return false
+}
 
 // Package statuses (shared-schema.md).
 var Statuses = []string{
@@ -370,6 +389,10 @@ func load(file string, skeleton bool) (*Plan, error) {
 			if slot.Classify(verification, nil).Scope == slot.ScopeFull {
 				return nil, errf("%s: verification runs the whole suite: %s; name the changed packages' tests — "+
 					"the full suite runs after integration", id, verification)
+			}
+			if runsPlanVerify(verification) {
+				return nil, errf("package %s: verification runs `plan verify`, which a sandboxed worker cannot run "+
+					"(it creates a git worktree); put the check in spec_checks and give the package's own tests here", id)
 			}
 			pkg.Verification = verification
 		}
