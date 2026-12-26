@@ -55,6 +55,8 @@ const (
 
 // env is one test's world: a git repo, a state dir, a herdr home, the
 // fake's scenario dir, and a fake clock that advances on every sleep.
+// The fake clock runs far ahead of real processes, so the first sleep after
+// a server spawn also waits for that server to have run (awaitServer).
 type env struct {
 	t                               *testing.T
 	tmp, repo, state, home, fakeDir string
@@ -65,6 +67,9 @@ type env struct {
 	spawnEnvs                       [][]string
 	onSpawn                         func()
 	events                          []map[string]any
+	// awaitServer is the number of `server` calls the fake will have
+	// logged once the spawned server ran; 0 when none is awaited.
+	awaitServer int
 }
 
 func gitRun(t *testing.T, dir string, args ...string) string {
@@ -128,6 +133,9 @@ func (e *env) scenario(sc map[string]any, reset bool) {
 	if reset {
 		_ = os.Remove(filepath.Join(e.fakeDir, "state.json"))
 		_ = os.Remove(filepath.Join(e.fakeDir, "calls.jsonl"))
+		e.mu.Lock()
+		e.awaitServer = 0
+		e.mu.Unlock()
 	}
 }
 
@@ -163,6 +171,7 @@ func (e *env) executor(cfg string) *Executor {
 			return e.now
 		},
 		Sleep: func(ctx context.Context, d time.Duration) error {
+			e.waitForServer(ctx)
 			e.mu.Lock()
 			e.now = e.now.Add(max(d, time.Second))
 			e.mu.Unlock()
@@ -172,6 +181,12 @@ func (e *env) executor(cfg string) *Executor {
 	x.OnSpawn = func(argv, envv []string) {
 		e.spawns = append(e.spawns, argv)
 		e.spawnEnvs = append(e.spawnEnvs, envv)
+		if strings.HasSuffix(argv[len(argv)-1], "server") {
+			n := e.count("server") + 1
+			e.mu.Lock()
+			e.awaitServer = n
+			e.mu.Unlock()
+		}
 		if e.onSpawn != nil {
 			e.onSpawn()
 		}
@@ -183,6 +198,25 @@ func (e *env) executor(cfg string) *Executor {
 		e.mu.Unlock()
 	})
 	return x
+}
+
+// waitForServer blocks until the awaited server process has logged its
+// call. It still holds the fake's lock then, so the next call of the fake
+// sees the server running. The limit is real time and only bounds a server
+// that never runs.
+func (e *env) waitForServer(ctx context.Context) {
+	e.mu.Lock()
+	n := e.awaitServer
+	e.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	for limit := time.Now().Add(60 * time.Second); e.count("server") < n && ctx.Err() == nil && time.Now().Before(limit); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.mu.Lock()
+	e.awaitServer = 0
+	e.mu.Unlock()
 }
 
 type loggedCall struct {
