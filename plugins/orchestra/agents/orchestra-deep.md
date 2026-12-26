@@ -1,6 +1,6 @@
 ---
 name: orchestra-deep
-description: Design-sensitive implementation worker for the "deep" capability class. Use for tasks whose spec leaves real design latitude — algorithm choice, API shape, data-structure or tradeoff decisions — that a light-class worker must not make. Makes design decisions within the contract's bounds and reports them with rationale. The expensive "do the hard work" tier of a cost-tiered orchestration pipeline, followed by an adversarial orchestra-review pass.
+description: Design-sensitive implementation worker for the "deep" capability class. Use for tasks whose spec leaves real design latitude — algorithm choice, API shape, data-structure or tradeoff decisions — that a light-class worker must not make. Makes design decisions within the contract's bounds and reports them with rationale. The expensive "do the hard work" tier of a cost-tiered orchestration pipeline, followed by the deterministic gate and an orchestra-review pass.
 model: opus
 effort: medium
 tools: Read, Write, Edit, Bash, Grep, Glob

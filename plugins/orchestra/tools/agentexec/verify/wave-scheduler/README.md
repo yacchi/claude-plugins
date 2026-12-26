@@ -85,13 +85,14 @@ Run the commands in this order.
    `node compare/machine.mjs --prepare --out DIR`
    It prints `[{"id":"case-01","path":...}, ...]`.
 3. For each review arm, run `review-old` first, then `review-new`.
-   - For `review-old` only, and only once, save the old reviewer file:
+   - Save the reviewer file of each arm once. An installed plugin may hold another version, so neither arm uses it:
      `git show 98752a7:plugins/orchestra/agents/orchestra-review.md > DIR/review-old.md`
+     `git show HEAD:plugins/orchestra/agents/orchestra-review.md > DIR/review-new.md`
    - Start the arm: `node compare/arm.mjs start --arm review-old --out DIR --session ID`.
      `ID` is the Claude Code session that runs the Workflow.
    - Run the Workflow `compare/review.js` with the args
      `{"arm":"review-old","agentFile":"DIR/review-old.md","cases":[...]}`.
-     `cases` is what `--prepare` printed. `review-new` takes no `agentFile`.
+     `cases` is what `--prepare` printed. `review-new` gets `DIR/review-new.md`.
      Save what the Workflow returns to a file `FILE`.
    - Stop the arm: `node compare/arm.mjs stop --arm review-old --out DIR --session ID --result FILE`.
    - For each line the stop prints as undecided, record the judgement:

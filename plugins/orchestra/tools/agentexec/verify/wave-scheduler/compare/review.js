@@ -53,13 +53,14 @@ function sharedText(path) {
     "When you run Go tests, add -skip '^TestScheduler|^TestOverlapCovers'.\n"
 }
 
+// Both reviewers come from a file: an agentType would resolve to whichever
+// plugin version is installed, not to the one under comparison.
 function promptFor(arm, agentFile, path) {
+  const role = 'Before anything else, read ' + agentFile + ' (the one file outside the working tree you may read) and follow it as your role definition; ignore its front matter.\n'
   if (arm === 'review-old') {
-    return treeLine(path) +
-      'Before anything else, read ' + agentFile + ' (the one file outside the working tree you may read) and follow it as your role definition; ignore its front matter.\n' +
-      sharedText(path)
+    return treeLine(path) + role + sharedText(path)
   }
-  return treeLine(path) +
+  return treeLine(path) + role +
     'Mode: after\n' +
     sharedText(path) +
     'BUDGET: at most 6 shell invocations. The gate is green; do not re-run tests.'
@@ -83,8 +84,8 @@ if (args == null) {
 if (args.arm !== 'review-old' && args.arm !== 'review-new') {
   return {error: 'args.arm must be review-old or review-new'}
 }
-if (args.arm === 'review-old' && !args.agentFile) {
-  return {error: 'args.agentFile is required for review-old'}
+if (!args.agentFile) {
+  return {error: 'args.agentFile is required: the reviewer definition of this arm'}
 }
 const casesOk = Array.isArray(args.cases) && args.cases.length > 0 &&
   args.cases.every(c => c != null && typeof c.id === 'string' && typeof c.path === 'string')
@@ -93,14 +94,12 @@ if (!casesOk) {
 }
 
 const reviews = await parallel(args.cases.map(c => () => {
-  const opts = {
+  return agent(promptFor(args.arm, args.agentFile, c.path), {
     label: c.id + '-' + args.arm,
     model: 'sonnet',
     effort: 'medium',
     schema: SCHEMA,
-  }
-  if (args.arm === 'review-new') opts.agentType = 'orchestra:orchestra-review'
-  return agent(promptFor(args.arm, args.agentFile, c.path), opts)
+  })
 }))
 
 const cases = []

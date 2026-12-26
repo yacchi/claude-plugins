@@ -1,6 +1,6 @@
 ---
 name: orchestra-light
-description: Mechanical implementation worker for the "light" capability class. Given a literal, fully-specified task (spec, edge cases, verification command), implements exactly what was asked with no scope expansion. Use for the cheap "do the work" tier of a cost-tiered orchestration pipeline, followed by an adversarial orchestra-review pass.
+description: Mechanical implementation worker for the "light" capability class. Given a literal, fully-specified task (spec, edge cases, verification command), implements exactly what was asked with no scope expansion. Use for the cheap "do the work" tier of a cost-tiered orchestration pipeline, followed by the deterministic gate and an orchestra-review pass.
 model: haiku
 effort: medium
 tools: Read, Write, Edit, Bash, Grep, Glob
