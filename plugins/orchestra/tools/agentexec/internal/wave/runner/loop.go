@@ -92,6 +92,7 @@ func (r *runner) schedule(p *pool, running map[int]string) (progressed, halted b
 		n.NetworkTick()
 	}
 	st := r.store.Snapshot()
+	r.applyOverrides()
 	busy := map[string]bool{}
 	for _, pid := range running {
 		busy[pid] = true
@@ -179,6 +180,7 @@ func (r *runner) schedule(p *pool, running map[int]string) (progressed, halted b
 	head := r.intHead()
 	for _, pid := range selected {
 		if ok, note := r.refresh(pid, head); ok {
+			r.noteWidening(pid)
 			jobs = append(jobs, job{pid, "implement", note})
 		}
 	}

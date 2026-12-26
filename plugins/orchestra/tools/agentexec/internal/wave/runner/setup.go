@@ -46,6 +46,8 @@ type runner struct {
 	statePath, stateDir string
 	store               *state.Store
 
+	// Only the scheduler goroutine changes plan, and it holds mu while workers
+	// run. It reads plan freely; a worker reads the packages under mu (pkg).
 	plan      *plan.Plan
 	frozen    *plan.Freeze // the frozen spec's manifest; nil: nothing is frozen
 	root      string
@@ -91,6 +93,7 @@ type runner struct {
 	stopReason          *string
 	unavailable         bool
 	notes               map[string]string
+	widened             map[string][]string // merged into plan, the package not told yet
 	widenNotes          map[string]string
 	refreshInfo         map[string]refreshState
 	answers             map[string]string
@@ -118,7 +121,7 @@ func newRunner(ctx context.Context, o Options, d Deps) *runner {
 	}
 	r := &runner{
 		ctx: ctx, opts: o, deps: d, exec: d.Executor, clock: d.Clock, sleep: d.Sleep, stderr: d.Stderr,
-		exhausted: map[string]bool{}, notes: map[string]string{}, widenNotes: map[string]string{},
+		exhausted: map[string]bool{}, notes: map[string]string{}, widened: map[string][]string{}, widenNotes: map[string]string{},
 		refreshInfo: map[string]refreshState{}, answers: map[string]string{},
 		verifyMode: "gated", convergeRounds: defaultConvergeRounds,
 	}
@@ -187,6 +190,8 @@ func (r *runner) config() *config.Resolved {
 func (r *runner) task(pid string) string { return "pkg-" + pid }
 
 func (r *runner) pkg(pid string) plan.Package {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	p, _ := r.plan.Package(pid)
 	return p
 }
@@ -319,18 +324,18 @@ type uncommittedError struct{ reason string }
 
 func (e *uncommittedError) Error() string { return e.reason }
 
-// applyOverrides adds `wave mark --widen` globs (plan-overrides.json) and
-// returns, per package, the globs this call newly added. The runner calls it
-// again before every dispatch because a mark lands while the run is live.
-func (r *runner) applyOverrides() map[string][]string {
-	added := map[string][]string{}
+// applyOverrides merges the `wave mark --widen` globs (plan-overrides.json)
+// into the plan and remembers what is new for noteWidening. A mark lands while
+// the run is live, so the scheduler calls it before every choice, and after it
+// read the state: a mark writes the globs before it hands the package back.
+func (r *runner) applyOverrides() {
 	raw, err := os.ReadFile(filepath.Join(r.stateDir, "plan-overrides.json"))
 	if err != nil {
-		return added
+		return
 	}
 	var overrides map[string]any
 	if json.Unmarshal(raw, &overrides) != nil {
-		return added
+		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -342,19 +347,22 @@ func (r *runner) applyOverrides() map[string][]string {
 			glob, ok := g.(string)
 			if ok && !containsStr(pkg.FilesOwned, glob) {
 				pkg.FilesOwned = append(append([]string{}, pkg.FilesOwned...), glob)
-				added[pkg.ID] = append(added[pkg.ID], glob)
+				r.widened[pkg.ID] = append(r.widened[pkg.ID], glob)
 			}
 		}
 	}
-	return added
 }
 
-// noteWidening records, for pid's next context files, the paths a mark just
-// widened and the mark's detail, so a reused session (which keeps the old
-// contract in its head) is told what changed. No new paths clears the note.
-func (r *runner) noteWidening(pid string, added []string) {
+// noteWidening records, for pid's next context files, the paths marks widened
+// since its last dispatch and the mark's detail, so a reused session (which
+// keeps the old contract in its head) is told what changed. No new paths
+// clears the note. The scheduler calls it for a package it chose: paths merged
+// later may belong to a package in flight and wait for the next dispatch.
+func (r *runner) noteWidening(pid string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	added := r.widened[pid]
+	delete(r.widened, pid)
 	if len(added) == 0 {
 		delete(r.widenNotes, pid)
 		return

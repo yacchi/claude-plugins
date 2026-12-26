@@ -456,6 +456,7 @@ func (r *runner) statusView() plan.Status {
 func (r *runner) hasHandedBack() bool {
 	st := r.store.Snapshot()
 	view := r.statusView()
+	r.applyOverrides()
 	for _, pkg := range r.plan.Packages {
 		ps := st.Packages[pkg.ID]
 		if ps == nil {

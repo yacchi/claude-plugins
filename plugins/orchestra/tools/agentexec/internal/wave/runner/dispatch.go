@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -126,7 +127,11 @@ func (r *runner) writeContext(pid, refreshNote string) (string, error) {
 		"",
 		"You own only these paths (files_owned); change nothing else:",
 	}
-	owned := pkg.FilesOwned
+	// A path merged after the package was chosen may belong to one in flight.
+	r.mu.Lock()
+	later := r.widened[pid]
+	r.mu.Unlock()
+	owned := slices.DeleteFunc(slices.Clone(pkg.FilesOwned), func(f string) bool { return containsStr(later, f) })
 	if len(owned) == 0 {
 		owned = []string{"(none listed)"}
 	}
@@ -499,9 +504,11 @@ func (r *runner) hostAddDirs() []string {
 	for _, p := range r.plan.Preamble {
 		dirs = append(dirs, filepath.Dir(absPath(p)))
 	}
+	r.mu.Lock()
 	for _, pkg := range r.plan.Packages {
 		dirs = append(dirs, filepath.Dir(absPath(pkg.Spec)))
 	}
+	r.mu.Unlock()
 	if rt, ok := r.host.(host.Runtime); ok {
 		for _, p := range rt.Settings().AddDirs {
 			expanded := expandUser(expandVars(p))

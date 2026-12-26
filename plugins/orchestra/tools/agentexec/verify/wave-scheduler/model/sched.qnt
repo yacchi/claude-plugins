@@ -24,7 +24,8 @@ module scheduler {
     ended: bool,
     atStop: Set[str],             // not pending when the stop was requested
     newRuns: int,
-    look: { could: Set[str], chosen: Set[str], busy: Set[str] },  // the last choice, for orderHeld
+    look: { could: Set[str], chosen: Set[str], busy: Set[str] },  // the last choice since a widening, for orderHeld and widened
+    added: Set[(str, str)],       // the part of overlaps that a widening added
   }
   var s: Sched
 
@@ -34,6 +35,11 @@ module scheduler {
   pure def holding(t: Sched): Set[str] =
     if (WRONG == "releaseOnFinish") t.withStatus(Set("chosen", "running")) else t.busy()
   pure def overlap(t: Sched, a: str, b: str): bool = t.overlaps.contains((a, b)) or t.overlaps.contains((b, a))
+  /// The pair owned a common path before any widening.
+  pure def sharedBefore(t: Sched, a: str, b: str): bool =
+    t.overlap(a, b) and not(t.added.contains((a, b))) and not(t.added.contains((b, a)))
+  /// What a choice goes by: a wrong scheduler has not heard of the widening.
+  pure def known(t: Sched, a: str, b: str): bool = if (WRONG == "widenLate") t.sharedBefore(a, b) else t.overlap(a, b)
   pure def larger(a: int, b: int): int = if (a > b) a else b
 
   /// The longest chain of packages that wait for each package.
@@ -54,14 +60,14 @@ module scheduler {
   pure def couldStart(t: Sched, p: str): bool = and {
     t.status.get(p) == "pending",
     or { WRONG == "ignoreDependency", t.deps.get(p).subseteq(t.done()) },
-    or { WRONG == "ignoreOverlap", t.holding().forall(q => q == p or not(t.overlap(p, q))) },
+    or { WRONG == "ignoreOverlap", t.holding().forall(q => q == p or not(t.known(p, q))) },
   }
   pure def choice(t: Sched): Set[str] = {
     val at = t.place()
     range(-20, 23).foldl(Set(), (sel, k) => sel.union(IDS.filter(p => and {
       at.get(p) == k,
       t.couldStart(p),
-      or { WRONG == "ignoreOverlap", sel.forall(q => not(t.overlap(p, q))) },
+      or { WRONG == "ignoreOverlap", sel.forall(q => not(t.known(p, q))) },
       or { WRONG == "ignoreWidth", t.width == 0, t.busy().union(sel).size() < t.width },
     })))
   }
@@ -88,10 +94,11 @@ module scheduler {
     status: IDS.mapBy(p => if (t.status.get(p) == "finished") "integrated" else t.status.get(p)), phase: "look",
   }
   /// Nothing finished well, but the scheduler has to look again: a package failed, or nothing is left that could wake it.
+  /// It may also look again after a widening: the package that was handed back may have failed only a moment ago.
   pure def woken(t: Sched): bool = {
     val idle = t.withStatus(Set("chosen", "running")) == Set()
     val failed = t.withStatus(Set("failed")) != Set()
-    if (WRONG == "sleepOnFailure") idle and not(failed) else idle or failed
+    if (WRONG == "sleepOnFailure") idle and not(failed) else idle or failed or t.added != Set()
   }
   /// Everything the scheduler does until it waits for the environment again.
   pure def settled(t: Sched): Sched = {
@@ -104,7 +111,7 @@ module scheduler {
     overlaps: overlaps, width: width,
     status: IDS.mapBy(_ => "pending"), sees: IDS.mapBy(_ => Set()), empty: Set(),
     phase: "look", stopRequested: false, halted: false, ended: false, atStop: Set(), newRuns: 0,
-    look: { could: Set(), chosen: Set(), busy: Set() },
+    look: { could: Set(), chosen: Set(), busy: Set() }, added: Set(),
   }
   pure def finishedAs(t: Sched, p: str, how: str): Sched = {
     ...t,
@@ -112,6 +119,17 @@ module scheduler {
     empty: if (how == "empty") t.empty.union(Set(p)) else t.empty,
   }
   pure def stopped(t: Sched): Sched = { ...t, stopRequested: true, atStop: IDS.filter(p => t.status.get(p) != "pending") }
+  /// `wave mark --widen` during a run: p, which waits or has failed, now also owns a path of q, and is handed back.
+  /// p waits from now on, so a stop that was requested holds it back too.
+  pure def handedBack(t: Sched, p: str, q: str): Sched = {
+    val pair = if (RANK.get(p) > RANK.get(q)) (p, q) else (q, p)
+    {
+      ...t,
+      overlaps: t.overlaps.union(Set(pair)), added: Set(pair), status: t.status.set(p, "pending"),
+      atStop: t.atStop.exclude(Set(p)), look: { could: Set(), chosen: Set(), busy: Set() },
+    }
+  }
+  pure def canWiden(t: Sched, p: str, q: str): bool = p != q and not(t.overlap(p, q)) and not(t.ended) and t.added == Set()
   /// A new run after a stopped one: a chosen package goes back, a running one has changes in its tree (kept) or not.
   pure def resumed(t: Sched, kept: Set[str]): Sched = {
     ...t,
@@ -148,12 +166,18 @@ module scheduler {
     s' = s.finishedAs(p, how)
   }
   action stop = all { not(s.stopRequested), not(s.ended), s' = s.stopped() }
+  /// Once; a busy package is not widened (README, "cannot see").
+  action widen = {
+    nondet p = s.withStatus(Set("pending", "failed")).oneOf()
+    nondet q = IDS.oneOf()
+    all { s.canWiden(p, q), s' = s.handedBack(p, q) }
+  }
   /// The runner died, or it ended after a stop, and is started again; once.
   action resume = {
     nondet kept = s.withStatus(Set("running")).powerset().oneOf()
     all { s.newRuns == 0, or { not(s.ended), s.halted }, s' = s.resumed(kept) }
   }
-  action step = any { look, start, integrate, finish, stop, resume }
+  action step = any { look, start, integrate, finish, stop, widen, resume }
 
   // --- one step of the environment with everything the scheduler does in answer: the runs that are replayed ---
 
@@ -169,15 +193,28 @@ module scheduler {
     s' = s.finishedAs(p, how).settled()
   }
   action replayStop = all { not(s.stopRequested), not(s.ended), s' = s.stopped() }
+  /// The scheduler sleeps until a package ends, so it does nothing in answer.
+  action replayWiden = {
+    nondet p = s.withStatus(Set("pending", "failed")).oneOf()
+    nondet q = IDS.oneOf()
+    all { s.canWiden(p, q), s' = s.handedBack(p, q) }
+  }
   action replayResume = all { s.newRuns == 0, s.ended, s.stopRequested, s' = s.resumed(Set()).settled() }
-  action replayStep = any { replayFinish, replayStop, replayResume }
+  action replayStep = any { replayFinish, replayStop, replayWiden, replayResume }
 
   // --- claims ----------------------------------------------------------------
 
   val HAS_TREE = Set("running", "finished", "integrated")
   val dependencyHeld = IDS.forall(p =>
     HAS_TREE.contains(s.status.get(p)) implies s.deps.get(p).forall(d => s.sees.get(p).contains(d) or s.empty.contains(d)))
-  val overlapHeld = PAIRS.forall(e => s.overlap(e._1, e._2) implies not(s.busy().contains(e._1) and s.busy().contains(e._2)))
+  /// From the moment a widening adds it, an overlap counts like one of the plan: the two are never busy together,
+  /// and once both have started, one of them started from the other's work.
+  val overlapHeld = PAIRS.forall(e => s.overlap(e._1, e._2) implies and {
+    not(s.busy().contains(e._1) and s.busy().contains(e._2)),
+    HAS_TREE.contains(s.status.get(e._1)) and HAS_TREE.contains(s.status.get(e._2)) implies or {
+      s.sees.get(e._1).contains(e._2), s.sees.get(e._2).contains(e._1), s.empty.contains(e._1), s.empty.contains(e._2),
+    },
+  })
   val stopHeld = s.stopRequested implies IDS.forall(p => s.status.get(p) != "pending" implies s.atStop.contains(p))
   val widthHeld = s.width == 0 or s.busy().size() <= s.width
   val nothingLeftBehind = {
@@ -203,6 +240,14 @@ module scheduler {
     s.deps.get(p).exists(d => s.busy().contains(d)),
   })
   observation overlapWaited = s.phase == "wait" and IDS.exists(p => s.status.get(p) == "pending" and s.busy().exists(q => s.overlap(p, q)))
+  /// At the last look p could have started, had no widening made it share a path with a package that ran.
+  observation widened = s.phase == "wait" and IDS.exists(p => and {
+    s.status.get(p) == "pending",
+    s.deps.get(p).subseteq(s.withStatus(Set("integrated"))),
+    s.look.busy.exists(q => s.overlap(p, q)),
+    s.look.busy.union(s.look.chosen).forall(q => not(s.sharedBefore(p, q))),
+    s.width == 0 or s.look.busy.union(s.look.chosen).size() < s.width,
+  })
   observation widthWaited = s.phase == "wait" and s.width > 0 and s.busy().size() == s.width and IDS.exists(p => s.couldStart(p))
   observation stoppedMidRun = s.stopRequested and s.busy() != Set()
   /// The stop kept something from starting while other packages still ran.
@@ -223,3 +268,4 @@ module ignoreWidth { import scheduler(WRONG = "ignoreWidth").* }
 module strandDependent { import scheduler(WRONG = "strandDependent").* }
 module wrongOrder { import scheduler(WRONG = "wrongOrder").* }
 module sleepOnFailure { import scheduler(WRONG = "sleepOnFailure").* }
+module widenLate { import scheduler(WRONG = "widenLate").* }

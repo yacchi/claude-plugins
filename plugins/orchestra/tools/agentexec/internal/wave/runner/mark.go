@@ -99,7 +99,7 @@ func Mark(o MarkOptions) (map[string]any, int) {
 }
 
 // widen adds globs to the package's files_owned_add in plan-overrides.json
-// (the runner applies them when it loads the plan).
+// (the runner applies them before it chooses what starts).
 func widen(statePath, pkg string, globs []string) error {
 	path := filepath.Join(filepath.Dir(absPath(statePath)), "plan-overrides.json")
 	overrides := map[string]any{}
@@ -129,7 +129,7 @@ func widen(statePath, pkg string, globs []string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
+	return writeFileAtomic(path, append(b, '\n'))
 }
 
 func containsAnyStr(list []any, s string) bool {

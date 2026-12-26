@@ -65,7 +65,9 @@ func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 			for _, id := range p.IDs {
 				same = same && got[id] == want.Status[id]
 			}
-			if same {
+			// What a package's status says is there before the scheduler looked at
+			// it; the next step must not get into that look.
+			if same && (want.Ended || x.atRest()) {
 				x.mu.Lock()
 				defer x.mu.Unlock()
 				for _, id := range p.IDs {
@@ -109,6 +111,8 @@ func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 			if err := state.RequestStop(w.statePath, "test"); err != nil {
 				t.Fatal(err)
 			}
+		case "replayWiden":
+			x.widen(s.Picks["p"], s.Picks["q"])
 		case "replayResume":
 			over = nil
 			done = startRunner(t, w, x, p.Width)
@@ -138,18 +142,23 @@ func TestSchedulerReplay(t *testing.T) {
 		wait = 10 * time.Second
 	}
 	if !full {
-		// A few runs of the design, and one a wrong scheduler would make.
+		// A few runs of the design, and some that a wrong scheduler would make.
 		byClass := map[string]bool{}
 		runs = slices.DeleteFunc(runs, func(r modelRun) bool {
 			seen := byClass[r.Reach]
 			byClass[r.Reach] = true
 			return seen
 		})
-		t.Run("ignoreDependency", func(t *testing.T) {
-			if replayModelRun(t, loadModelRuns(t, "ignoreDependency")[0], 5*time.Second) == nil {
-				t.Error("the runner followed a run that starts a package before its dependency")
-			}
-		})
+		for id, wrong := range map[string]string{
+			"ignoreDependency": "starts a package before its dependency",
+			"widenLate":        "starts a widened package beside the owner of its new path",
+		} {
+			t.Run(id, func(t *testing.T) {
+				if replayModelRun(t, loadModelRuns(t, id)[0], 5*time.Second) == nil {
+					t.Errorf("the runner followed a run that %s", wrong)
+				}
+			})
+		}
 	}
 	classes, n := map[string]int{}, 0
 	var diff *replayDiff

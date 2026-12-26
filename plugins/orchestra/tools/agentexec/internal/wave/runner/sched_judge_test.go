@@ -161,30 +161,39 @@ func judgeInput(id string, p schedPlan, events []schedEvent) judgeCase {
 }
 
 // modelEvents is a run of the model as the environment would have recorded it,
-// up to the first new run (the judge knows one run). A package that changed
-// nothing leaves no mark, so runs with one are left out: ok is false.
-func modelEvents(r modelRun) (events []schedEvent, ok bool) {
+// and the plan it is judged by. The record ends where the judge can no longer
+// follow: it knows one run, one start per package and one ownership, and it
+// takes a package that changed nothing for one that left a mark. A package that
+// was widened before its first start obeys the wider ownership all along, so
+// that ownership is what the whole run is judged by.
+func modelEvents(r modelRun) (plan schedPlan, events []schedEvent) {
+	plan = r.Steps[0].State.plan()
 	before := map[string]string{}
 	for _, s := range r.Steps {
 		switch s.Action {
 		case "replayFinish":
 			if s.Picks["how"] == endEmpty {
-				return nil, false
+				return plan, events
 			}
 			events = append(events, schedEvent{Ev: "finish", Pkg: s.Picks["p"], OK: s.Picks["how"] == endOK})
 		case "replayStop":
 			events = append(events, schedEvent{Ev: "stop"})
+		case "replayWiden":
+			if before[s.Picks["p"]] != "pending" {
+				return plan, events
+			}
+			plan = s.State.plan()
 		case "replayResume":
-			return events, true
+			return plan, events
 		}
-		for _, id := range s.State.plan().IDs {
+		for _, id := range plan.IDs {
 			if s.State.Status[id] == "running" && before[id] != "running" {
 				events = append(events, schedEvent{Ev: "start", Pkg: id, Sees: s.State.Sees[id]})
 			}
 			before[id] = s.State.Status[id]
 		}
 	}
-	return events, true
+	return plan, events
 }
 
 // judgeSpoil are deliberately wrong records: what the runner would have caused
@@ -247,11 +256,7 @@ func judgeSpoiled(t *testing.T, j *judge, variant string) (tried, rejected int, 
 		t.Fatalf("unknown variant %q", variant)
 	}
 	for _, r := range loadModelRuns(t, "reference") {
-		ev, ok := modelEvents(r)
-		if !ok {
-			continue
-		}
-		p := r.Steps[0].State.plan()
+		p, ev := modelEvents(r)
 		bad, rule := spoil(p, slices.Clone(ev))
 		if rule == "" {
 			continue
@@ -358,10 +363,9 @@ func TestSchedulerJudge(t *testing.T) {
 	}
 	// Two statements of the same rules must agree: the judge accepts what the model does.
 	for _, r := range loadModelRuns(t, "reference") {
-		if ev, ok := modelEvents(r); ok {
-			if v := j.check(t, judgeInput(r.ID, r.Steps[0].State.plan(), ev)); !v.OK {
-				t.Fatalf("the judge rejects the model's run %s: rule %s at %d", r.ID, v.Rule, *v.At)
-			}
+		p, ev := modelEvents(r)
+		if v := j.check(t, judgeInput(r.ID, p, ev)); !v.OK {
+			t.Fatalf("the judge rejects the model's run %s: rule %s at %d", r.ID, v.Rule, *v.At)
 		}
 	}
 	cases := 4

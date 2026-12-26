@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -50,7 +51,6 @@ const (
 type schedExec struct {
 	t         *testing.T
 	statePath string
-	touches   map[string][]string // the shared files a package's work changes
 	// auto decides how long a package runs and how it ends; nil: end does.
 	auto func(pid string) (time.Duration, string)
 	// stopAt requests a stop right after that many events; 0: never.
@@ -63,6 +63,7 @@ type schedExec struct {
 	tokens  map[string]spec
 	running map[string]chan string
 	sees    map[string][]string
+	touches map[string][]string // the shared files a package's work changes
 	events  []schedEvent
 }
 
@@ -97,7 +98,10 @@ func (x *schedExec) Dispatch(token, cls string, exhausted []string, noResume boo
 	pid := strings.TrimPrefix(s.Task, "pkg-")
 
 	x.lock.Lock()
-	out, _ := gitRun(s.Workdir, "ls-tree", "-r", "--name-only", "HEAD")
+	// The package's own tree, not the integration tree: a package that is
+	// handed back starts in the tree it already has.
+	path := createTree(x.t, s)
+	out, _ := gitRun(path, "ls-tree", "-r", "--name-only", "HEAD")
 	sees := []string{}
 	for _, l := range splitLines(out) {
 		if id, ok := strings.CutSuffix(l, "/mark.txt"); ok {
@@ -105,7 +109,6 @@ func (x *schedExec) Dispatch(token, cls string, exhausted []string, noResume boo
 		}
 	}
 	slices.Sort(sees)
-	path := createTree(x.t, s)
 	end := make(chan string, 1)
 	x.mu.Lock()
 	x.running[pid], x.sees[pid] = end, sees
@@ -125,7 +128,10 @@ func (x *schedExec) Dispatch(token, cls string, exhausted []string, noResume boo
 		"isolation": map[string]any{"isolate": true, "path": path, "workdir": path}}
 	switch how {
 	case endOK:
-		for _, f := range append([]string{pid + "/mark.txt"}, x.touches[pid]...) {
+		x.mu.Lock()
+		touches := slices.Clone(x.touches[pid])
+		x.mu.Unlock()
+		for _, f := range append([]string{pid + "/mark.txt"}, touches...) {
 			full := filepath.Join(path, f)
 			old, _ := os.ReadFile(full)
 			_ = os.MkdirAll(filepath.Dir(full), 0o755)
@@ -158,6 +164,43 @@ func (x *schedExec) recorded() []schedEvent {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return slices.Clone(x.events)
+}
+
+// widen is `wave mark --widen` as a user runs it: pid now also owns a path
+// that other owns, both write it, and pid is handed back as pending.
+func (x *schedExec) widen(pid, other string) {
+	x.t.Helper()
+	path := other + "/widened.txt"
+	x.mu.Lock()
+	x.touches[pid] = append(x.touches[pid], path)
+	x.touches[other] = append(x.touches[other], path)
+	x.mu.Unlock()
+	if out, code := Mark(MarkOptions{State: x.statePath, Pkg: pid, Widen: []string{path}}); code != 0 {
+		x.t.Fatalf("wave mark --widen: exit %d: %v", code, out["error"])
+	}
+}
+
+// atRest says whether the scheduler has looked at everything that happened so
+// far and now waits for a running package to end. The stored status of a
+// package says less: it changes before the scheduler looks. So this reads the
+// goroutines: runWaves blocks on its channel, and every worker that is left
+// belongs to a package that runs.
+func (x *schedExec) atRest() bool {
+	x.mu.Lock()
+	jobs := len(x.running)
+	x.mu.Unlock()
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	waits, workers := false, 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		head, frames, _ := strings.Cut(g, "\n")
+		top, _, _ := strings.Cut(frames, "\n")
+		waits = waits || strings.Contains(head, "[chan receive") && strings.Contains(top, ".(*runner).runWaves(")
+		if strings.Contains(frames, ".(*pool).submit.func1(") {
+			workers++
+		}
+	}
+	return waits && workers == jobs
 }
 
 // schedRepo writes p as a plan into a fresh repository. An overlapping pair

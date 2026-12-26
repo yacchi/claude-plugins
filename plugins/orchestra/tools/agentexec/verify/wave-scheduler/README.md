@@ -10,7 +10,7 @@ The properties are below. Each one is established by one or more checks.
 | Property | Checks |
 |---|---|
 | P1 dependency: a package starts only from a tree that holds the work of every package it depends on | model, any-size, replay, judge |
-| P2 overlap: two packages that own a common path never run together, and the later one starts from the earlier one's work | model, any-size, replay, judge |
+| P2 overlap: two packages that own a common path never run together, and the later one starts from the earlier one's work. A path that `wave mark --widen` adds during a run counts from the next choice on | model, any-size, replay, judge |
 | P3 ownership: whenever a path belongs to two packages, `plan.Overlaps` says they overlap | overlap |
 | P4 stop: after a stop request nothing starts that was not already chosen | model, any-size, replay, judge |
 | P5 width: never more than max_in_flight packages run | model, replay, judge |
@@ -21,15 +21,22 @@ Each check is one kind of means. The table below says what each one does and wha
 
 | check | means and tool | why this means | cannot see |
 |---|---|---|---|
-| model | model-check; Quint with TLC (`model/sched.qnt`, twin `model/model.py`) | it states facts about every order of starts, finishes, stops and new runs. Only a model checker can say "in the end" (P6). | plans of more than three packages; the code |
-| any-size | solver; Z3 (`model/any-size.smt2`, twin `model/any_size.py`) | no single step breaks P1, P2 or P4 because of the number of packages. The solver lifts the bound of three. P5 is a count, and this check adds nothing to it. | the order of events; progress; the code |
-| replay | replay; `TestSchedulerReplay` over `model/runs.jsonl` | the code does what the checked model does. It alone sees a start that should have happened and did not (P6), and the order (P7). | races, because it waits after every step; runs that nobody made |
-| judge | judge; a Lean-proved referee (`lean/`) asked about real runs, `TestSchedulerJudge` | runs of up to five packages with real timing, where many orders are right. The proof earns its place for P2 (every path) and P4 (a rule about an earlier moment). P1 and P5 come along. | a start that should have happened and did not; the order; cases that nobody drew |
+| model | model-check; Quint with TLC (`model/sched.qnt`, twin `model/model.py`) | it states facts about every order of starts, finishes, stops, widenings and new runs. Only a model checker can say "in the end" (P6). | plans of more than three packages; a second widening in one plan; a widening of a package that already runs or is integrated; the code |
+| any-size | solver; Z3 (`model/any-size.smt2`, twin `model/any_size.py`) | no single step breaks P1, P2 or P4 because of the number of packages. The solver lifts the bound of three. P5 is a count, and this check adds nothing to it. | the order of events; progress; a widening, because the ownership is fixed; the code |
+| replay | replay; `TestSchedulerReplay` over `model/runs.jsonl` | the code does what the checked model does. It alone sees a start that should have happened and did not (P6), and the order (P7). | races, because it waits after every step until the scheduler rests; runs that nobody made |
+| judge | judge; a Lean-proved referee (`lean/`) asked about real runs, `TestSchedulerJudge` | runs of up to five packages with real timing, where many orders are right. The proof earns its place for P2 (every path) and P4 (a rule about an earlier moment). P1 and P5 come along. | a start that should have happened and did not; the order; a package that is widened after its first start, because it judges one fixed plan; cases that nobody drew |
 | overlap | pbt; rapid, `TestOverlapCoversEveryCommonPath` | a pure function and a slow, plain second answer are enough. No formal tool is needed. | everything except the overlap rule |
 
 A pass shows nothing about a situation that the check never looked at. We call such a situation a reach class.
 While the pilot was planned, two seeded defects got past the first versions of the checks. The generator
 hardly ever nested paths, and no run had a stop that held anything back. Each gap became a reach class.
+
+A widening was a third gap. The scheduler chose by the ownership from before the mark, so a widened package
+could start beside the owner of its new path. The model fixed the ownership at the start, so no check could see it.
+It is now a step of the model, the broken variant `widenLate` and the reach class `widened`.
+One case is out of the scheduler's hands: when a package that already runs is widened to a path of another running
+package, both go on. The scheduler only keeps further packages off the path, and the running package is not told
+about it before its next dispatch.
 
 ## 2. Running it
 
@@ -72,6 +79,11 @@ When the model changes, `plan verify --check model` writes new runs under
 3. Run the `model` check again. It must now find the runs equal.
 
 Then run the other checks.
+
+A check runs in a scratch tree that it keeps until every check has passed. Between runs only the files that
+`plan.json` lists are renewed there, so a later change to the scheduler itself is not seen. After such a change, find
+the trees named `plan-verify-*` with `agent-exec isolate list`, remove them with
+`agent-exec isolate remove --force --task NAME`, and run the checks again.
 
 ## 4. Comparing with the old method
 
