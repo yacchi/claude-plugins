@@ -27,7 +27,9 @@ module scheduler {
     look: { could: Set[str], chosen: Set[str], busy: Set[str] },  // the last choice, until something happens; for orderHeld and widened
     added: Set[(str, str)],       // the part of overlaps that a widening added
     late: Set[str],               // widened while it ran: it goes back when it ends
-    marks: int,                   // hand-backs so far, widenings included
+    carried: Set[str],            // its own work of an earlier start is in its tree, so it cannot end without any
+    refused: bool,                // a mark was refused: p and q ran, and q owned the path p should have got
+    marks: int,                   // hand-backs, widenings and refused widenings so far; a revert uses up what is left
     wake: bool,                   // something happened that the scheduler has not looked at
   }
   var s: Sched
@@ -114,7 +116,7 @@ module scheduler {
     overlaps: overlaps, width: width,
     status: IDS.mapBy(_ => "pending"), sees: IDS.mapBy(_ => Set()), empty: Set(),
     phase: "look", stopRequested: false, halted: false, ended: false, atStop: Set(), newRuns: 0,
-    look: NO_LOOK, added: Set(), late: Set(), marks: 0, wake: false,
+    look: NO_LOOK, added: Set(), late: Set(), carried: Set(), refused: false, marks: 0, wake: false,
   }
   /// A package that was widened while it ran is not integrated and needs nobody: it goes back and starts again.
   pure def finishedAs(t: Sched, p: str, how: str): Sched = {
@@ -122,12 +124,12 @@ module scheduler {
     if (t.late.contains(p) and WRONG != "forgetRunning") {
       ...t,
       status: t.status.set(p, "pending"), sees: t.sees.set(p, Set()), late: t.late.exclude(Set(p)), atStop: t.atStop.exclude(Set(p)),
-      look: NO_LOOK, wake: wake,
+      carried: if (how == "ok") t.carried.union(Set(p)) else t.carried, look: NO_LOOK, wake: wake,
     } else {
       ...t,
       status: t.status.set(p, if (how == "failed") "failed" else "finished"),
-      empty: if (how == "empty") t.empty.union(Set(p)) else t.empty, late: t.late.exclude(Set(p)),
-      look: NO_LOOK, wake: wake,
+      empty: if (how == "empty" and not(t.carried.contains(p))) t.empty.union(Set(p)) else t.empty, late: t.late.exclude(Set(p)),
+      carried: if (how == "failed") t.carried else t.carried.exclude(Set(p)), look: NO_LOOK, wake: wake,
     }
   }
   pure def stopped(t: Sched): Sched = {
@@ -145,10 +147,11 @@ module scheduler {
   pure def ownsMore(t: Sched, p: str, q: str): Sched = {
     val pair = if (RANK.get(p) > RANK.get(q)) (p, q) else (q, p)
     val m = { ...t.marked(), overlaps: t.overlaps.union(Set(pair)), added: Set(pair) }
-    if (Set("chosen", "running").contains(t.status.get(p))) { ...m, late: Set(p) }
+    if (Set("chosen", "running").contains(t.status.get(p))) { ...m, late: t.late.union(Set(p)) }
     else {
       ...m,
       status: t.status.set(p, "pending"), sees: t.sees.set(p, Set()), empty: t.empty.exclude(Set(p)), atStop: t.atStop.exclude(Set(p)),
+      carried: if (t.status.get(p) == "finished" and not(t.empty.contains(p))) t.carried.union(Set(p)) else t.carried,
     }
   }
   /// `wave mark --status ready`, `--recheck` or `--await`: p's work is in its tree and has to be verified. For the scheduler it is a start
@@ -156,12 +159,43 @@ module scheduler {
   pure def handedBack(t: Sched, p: str): Sched = {
     val m = t.marked()
     if (WRONG == "handBackAtOnce" and not(t.ended)) { ...m, status: t.status.set(p, "running"), atStop: t.atStop.union(Set(p)) }
-    else { ...m, status: t.status.set(p, "pending"), sees: t.sees.set(p, t.sees.get(p).union(Set(p))), atStop: t.atStop.exclude(Set(p)) }
+    else { ...m, status: t.status.set(p, "pending"), sees: t.sees.set(p, t.sees.get(p).union(Set(p))), atStop: t.atStop.exclude(Set(p)), carried: t.carried.exclude(Set(p)) }
   }
   /// Widened once. The mark refuses a package that runs when the owner of the path is in flight too, and an integrated one.
   pure def canWiden(t: Sched, p: str, q: str): bool = and {
     p != q, not(t.overlap(p, q)), t.added == Set(), t.marks < 2, not(t.busy().contains(p) and t.busy().contains(q)),
   }
+  /// The refusal: both packages are busy, so the mark changes nothing. From the choice until its work is integrated a package is busy.
+  pure def mayRefuse(t: Sched, p: str, q: str): bool = and {
+    p != q, not(t.overlap(p, q)), t.added == Set(), t.marks < 2, not(t.refused), t.busy().contains(p), t.busy().contains(q),
+  }
+  pure def refusedOnce(t: Sched): Sched = { ...t, refused: true, marks: t.marks + 1 }
+  /// Whatever depends on p, directly or not.
+  pure def builtOn(t: Sched, p: str): Set[str] = {
+    val back = IDS.filter(q => t.deps.get(q).contains(p))
+    back.union(IDS.filter(q => t.deps.get(q).intersect(back) != Set()))
+  }
+  /// The full verification turned red and p was found to be the reason: p's commit is taken out and p starts again. What was built on p's
+  /// work goes back with it: verified again when it was done, started again when its job ends if it runs. A wrong scheduler leaves it.
+  pure def reverted(t: Sched, p: str): Sched = {
+    val back = if (WRONG == "keepDependents") Set() else t.builtOn(p)
+    val gone = back.filter(q => t.status.get(q) == "integrated").union(Set(p))
+    val done = back.filter(q => Set("finished", "integrated").contains(t.status.get(q)))
+    val runs = back.filter(q => t.status.get(q) == "running")
+    val moved = back.filter(q => t.status.get(q) == "chosen").union(done).union(Set(p))
+    {
+      ...t,
+      status: IDS.mapBy(q => if (moved.contains(q)) "pending" else t.status.get(q)),
+      sees: IDS.mapBy(q =>
+        if (done.contains(q)) Set(q)
+        else if (moved.contains(q)) Set()
+        else if (runs.contains(q)) t.sees.get(q).union(gone.intersect(t.empty))
+        else t.sees.get(q).exclude(gone)),
+      empty: t.empty.exclude(back), late: t.late.exclude(moved).union(runs), carried: t.carried.union(Set(p)),
+      atStop: t.atStop.exclude(moved), marks: 2, look: NO_LOOK,
+    }
+  }
+  pure def canRevert(t: Sched, p: str): bool = t.marks < 2 and t.status.get(p) == "integrated" and not(t.empty.contains(p))
   pure val WIDENS = Set("pending", "chosen", "running", "finished", "failed")
   /// A new run after one that died, was stopped, or was over when a package was handed back. What was in flight goes back:
   /// to be verified when its tree holds changes, else to start anew. Then the scheduler integrates what is finished.
@@ -210,9 +244,24 @@ module scheduler {
     nondet p = s.withStatus(Set("failed")).oneOf()
     all { s.marks < 2, s' = s.handedBack(p) }
   }
+  /// It changes nothing, so where it happens makes no difference to the scheduler. The simplest plans are enough: elsewhere every state
+  /// would only be counted twice. The runs (replayRefuseWiden) have it everywhere.
+  action refuseWiden = {
+    nondet p = s.busy().oneOf()
+    nondet q = s.busy().oneOf()
+    all {
+      s.mayRefuse(p, q), s.marks == 0, s.newRuns == 0, s.width == 0, s.overlaps == Set(), IDS.forall(r => s.deps.get(r) == Set()),
+      s' = s.refusedOnce(),
+    }
+  }
+  /// The full verification runs after an integration, before the scheduler looks.
+  action revert = {
+    nondet p = s.withStatus(Set("integrated")).oneOf()
+    all { s.phase == "look", s.canRevert(p), s' = s.reverted(p) }
+  }
   /// Once.
   action resume = all { s.newRuns == 0, or { not(s.ended), s.halted, s.phase == "marked" }, s' = s.resumed() }
-  action step = any { look, start, integrate, finish, stop, widen, handBack, resume }
+  action step = any { look, start, integrate, finish, stop, widen, handBack, refuseWiden, revert, resume }
 
   // --- one step of the environment with everything the scheduler does in answer: the runs that are replayed ---
 
@@ -237,14 +286,29 @@ module scheduler {
     nondet p = s.withStatus(Set("pending", "failed")).oneOf()
     all { s.marks < 2, s' = s.handedBack(p).settled() }
   }
+  action replayRefuseWiden = {
+    nondet p = s.busy().oneOf()
+    nondet q = s.busy().oneOf()
+    all { s.mayRefuse(p, q), s' = s.refusedOnce() }
+  }
+  /// q ends, its work is integrated, and the full verification that follows blames p: an earlier package, or q itself.
+  action replayRevert = {
+    nondet q = s.withStatus(Set("running")).oneOf()
+    nondet p = s.withStatus(Set("running", "integrated")).oneOf()
+    val t = s.finishedAs(q, "ok").integratedAll()
+    all { s.newRuns == 0, not(s.stopRequested), not(s.late.contains(q)), s.marks < 2, t.canRevert(p), s' = { ...t.reverted(p), wake: true }.settled() }
+  }
   action replayResume = all { s.newRuns == 0, s.ended, or { s.stopRequested, s.phase == "marked" }, s' = s.resumed().settled() }
-  action replayStep = any { replayFinish, replayStop, replayWiden, replayHandBack, replayResume }
+  action replayStep = any { replayFinish, replayStop, replayWiden, replayHandBack, replayRefuseWiden, replayRevert, replayResume }
 
   // --- claims ----------------------------------------------------------------
 
   val HAS_TREE = Set("running", "finished", "integrated")
   val dependencyHeld = IDS.forall(p =>
     HAS_TREE.contains(s.status.get(p)) implies s.deps.get(p).forall(d => s.sees.get(p).contains(d) or s.empty.contains(d)))
+  /// What is done keeps the work it was built on: when a dependency is reverted, whatever stands on it goes back too.
+  val dependencyKept = IDS.forall(p =>
+    Set("finished", "integrated").contains(s.status.get(p)) implies s.deps.get(p).subseteq(s.withStatus(Set("integrated"))))
   /// From the moment a widening adds it, an overlap counts like one of the plan: the two are never busy together,
   /// and once both have started, one of them started from the other's work. A package that still has to start again for it is not judged yet.
   val overlapHeld = PAIRS.forall(e => s.overlap(e._1, e._2) implies and {
@@ -295,6 +359,13 @@ module scheduler {
   }
   /// A package that runs has been widened and will go back.
   observation widenedRunning = s.late.intersect(s.withStatus(Set("running"))) != Set()
+  /// The path belongs to a package that was handed back and waits. That one does not run, so the widening of one that runs is allowed.
+  observation widenedOntoHandedBack = s.late.intersect(s.withStatus(Set("running"))).exists(p =>
+    s.withStatus(Set("pending")).exists(q => s.sees.get(q).contains(q) and s.overlap(p, q) and not(s.sharedBefore(p, q))))
+  /// One widening was refused and a later one was not.
+  observation refusedThenWidened = s.refused and s.added != Set()
+  /// A package runs whose dependency has been reverted.
+  observation builtOnReverted = s.withStatus(Set("running")).exists(p => not(s.deps.get(p).subseteq(s.withStatus(Set("integrated")))))
   /// A run was over, a package was widened, and in the new run it waits for the owner of the path.
   observation widenedBetween = s.newRuns == 2 and IDS.exists(p => ready(p) and s.busy().exists(q => s.overlap(p, q) and not(s.sharedBefore(p, q))))
   /// A package that has been handed back with its work waits for the owner of a path they share.
@@ -324,3 +395,4 @@ module handBackAtOnce { import scheduler(WRONG = "handBackAtOnce").* }
 module handBackStale { import scheduler(WRONG = "handBackStale").* }
 module forgetRunning { import scheduler(WRONG = "forgetRunning").* }
 module sleepOnMark { import scheduler(WRONG = "sleepOnMark").* }
+module keepDependents { import scheduler(WRONG = "keepDependents").* }

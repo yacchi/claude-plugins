@@ -18,6 +18,7 @@ import (
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/isolate"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/paths"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 )
 
@@ -41,19 +42,15 @@ func (r *runner) runPackage(pid, phase, refreshNote string) {
 			r.need(pid, "dispatch-error", fmt.Sprintf("runner error: %s: %s", kind, msg))
 		}
 	}()
+	if r.takenBack(pid) {
+		return
+	}
 	switch phase {
 	case phaseAwait:
-		if r.reWidened(pid) || !r.handle(pid, "", r.hostAwait(pid, r.hostSession(pid))) || !r.refreshAwaited(pid) {
-			return
-		}
-	case phaseVerify:
-		if r.reWidened(pid) {
+		if !r.handle(pid, "", r.hostAwait(pid, r.hostSession(pid))) || !r.refreshAwaited(pid) {
 			return
 		}
 	case phaseImplement:
-		if !r.move(pid, "implementing", "", nil) || r.reWidened(pid) {
-			return
-		}
 		postFull := r.postFullCorrection(pid)
 		files := r.fullFiles(pid)
 		info, _ := r.getRefresh(pid)
@@ -82,6 +79,9 @@ func (r *runner) handle(pid, token string, result map[string]any) bool {
 	status := str(result["status"])
 	denials := r.networkDenials(pid, result)
 	switch status {
+	case "_taken-back":
+		r.emit("mark-kept", pid, map[string]any{"instead_of": "dispatch"})
+		return false
 	case "_orca_need":
 		if r.loginNeed(pid, result) {
 			return false
@@ -258,7 +258,7 @@ func (r *runner) escalateNeed(pid, answer string) {
 			}
 			inside := false
 			for _, glob := range owned {
-				inside = inside || checks.GlobMatch(glob, p)
+				inside = inside || plan.Owns(glob, p)
 			}
 			if !inside && !containsStr(found, p) {
 				found = append(found, p)

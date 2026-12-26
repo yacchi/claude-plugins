@@ -57,6 +57,8 @@ type schedExec struct {
 	stopAt int
 	// stopAtTwo requests a stop as soon as two packages run.
 	stopAtTwo bool
+	// blamed names the package that --full is red about, while there is such a file.
+	blamed string
 
 	lock    sync.Locker
 	mu      sync.Mutex
@@ -159,13 +161,20 @@ func (x *schedExec) write(pid, tree string) {
 	x.mu.Lock()
 	touches := slices.Clone(x.touches[pid])
 	x.mu.Unlock()
-	for _, f := range append([]string{pid + "/mark.txt"}, touches...) {
+	mark := filepath.Join(tree, pid, "mark.txt")
+	old, _ := os.ReadFile(mark)
+	_ = os.MkdirAll(filepath.Dir(mark), 0o755)
+	_ = os.WriteFile(mark, append(old, []byte(pid+"\n")...), 0o644)
+	for _, f := range touches {
 		full := filepath.Join(tree, f)
-		old, _ := os.ReadFile(full)
-		_ = os.MkdirAll(filepath.Dir(full), 0o755)
-		_ = os.WriteFile(full, append(old, []byte(pid+"\n")...), 0o644)
+		lines, _ := readFile(full)
+		_ = os.WriteFile(full, []byte(strings.Replace(lines, pid+":", pid+":x", 1)), 0o644)
 	}
 }
+
+// sharedText is a file that every package has a line of its own in, far enough
+// from the others that git can apply and revert each one's work alone.
+var sharedText = strings.Join([]string{"A:", "B:", "C:", "D:", "E:", ""}, "\n"+strings.Repeat("-\n", 10))
 
 // check is the runner's self-verify (gated mode). A package that was handed
 // back runs only here, so its start and its end are the test's; any other
@@ -251,6 +260,31 @@ func (x *schedExec) widen(pid, other string) {
 	}
 }
 
+// refusesWidening is whether the same mark is refused.
+func (x *schedExec) refusesWidening(pid, other string) bool {
+	x.t.Helper()
+	_, code := Mark(MarkOptions{State: x.statePath, Pkg: pid, Widen: []string{other + "/widened.txt"}})
+	return code == 1
+}
+
+// fullTurnsRed makes --full blame a package's work once it runs next, and
+// prepares for what that takes back: the work of gone leaves every tree, and
+// again will be verified, which is the test's to end. late are the running ones
+// that go back themselves, so what they started from is judged no more.
+func (x *schedExec) fullTurnsRed(blamed string, gone, again, late []string) {
+	writeFile(x.t, x.blamed, blamed)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for pid := range x.running {
+		if !slices.Contains(late, pid) {
+			x.sees[pid] = slices.DeleteFunc(slices.Clone(x.sees[pid]), func(id string) bool { return slices.Contains(gone, id) })
+		}
+	}
+	for _, pid := range again {
+		x.byHand[pid] = true
+	}
+}
+
 // atRest says whether the scheduler has looked at everything that happened so
 // far and now waits for a running package to end. The stored status of a
 // package says less: it changes before the scheduler looks.
@@ -267,7 +301,7 @@ func schedRepo(t *testing.T, p schedPlan) (*waveRepo, *schedExec) {
 	t.Helper()
 	w := newWaveRepo(t)
 	w.verifyMode = "final"
-	x := &schedExec{t: t, statePath: w.statePath, repo: w.repo, byHand: map[string]bool{}, tokens: map[string]spec{}, running: map[string]chan string{},
+	x := &schedExec{t: t, statePath: w.statePath, repo: w.repo, blamed: filepath.Join(w.tmp, "blamed"), byHand: map[string]bool{}, tokens: map[string]spec{}, running: map[string]chan string{},
 		sees: map[string][]string{}, touches: map[string][]string{}}
 	owned := map[string][]string{}
 	for _, id := range p.IDs {
@@ -277,10 +311,16 @@ func schedRepo(t *testing.T, p schedPlan) (*waveRepo, *schedExec) {
 		dir := "shared/" + pair[0] + pair[1]
 		owned[pair[0]] = append(owned[pair[0]], dir+"/**")
 		owned[pair[1]] = append(owned[pair[1]], dir+"/file.txt")
+		writeFile(t, filepath.Join(w.repo, dir, "file.txt"), sharedText)
 		for _, id := range pair {
 			x.touches[id] = append(x.touches[id], dir+"/file.txt")
 		}
 	}
+	for _, id := range p.IDs {
+		writeFile(t, filepath.Join(w.repo, id, "widened.txt"), sharedText)
+	}
+	w.git(w.repo, "add", "-A")
+	w.git(w.repo, "commit", "-q", "-m", "shared files")
 	defs := make([]pkgDef, len(p.IDs))
 	for i, id := range p.IDs {
 		defs[i] = pkgDef{id: id, dependsOn: p.Deps[id], owned: owned[id]}
@@ -296,12 +336,13 @@ type schedEnd struct {
 }
 
 // startRunner runs `wave run` in this process, with x as its environment.
-func startRunner(t *testing.T, w *waveRepo, x *schedExec, width int) chan schedEnd {
+func startRunner(t *testing.T, w *waveRepo, x *schedExec, width int, mod ...func(*Options)) chan schedEnd {
 	done := make(chan schedEnd, 1)
 	bin := agentExecBinOrSkip(t)
 	go func() {
 		d := Deps{Executor: x, AgentExec: []string{bin}, Stderr: w, Check: x.check, resting: x.setRest}
-		rep, code := Run(context.Background(), w.opts(func(o *Options) { o.MaxInFlight, o.Gate = width, "true" }), d)
+		mod = append([]func(*Options){func(o *Options) { o.MaxInFlight, o.Gate = width, "true" }}, mod...)
+		rep, code := Run(context.Background(), w.opts(mod...), d)
 		done <- schedEnd{rep, code}
 	}()
 	return done
@@ -328,6 +369,8 @@ type modelState struct {
 	Width         int                 `json:"width"`
 	Status        map[string]string   `json:"status"`
 	Sees          map[string][]string `json:"sees"`
+	Late          []string            `json:"late"`
+	Empty         []string            `json:"empty"`
 	StopRequested bool                `json:"stopRequested"`
 	Ended         bool                `json:"ended"`
 }

@@ -2,6 +2,8 @@ package runner
 
 import (
 	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -31,11 +33,17 @@ type replayDiff struct {
 func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 	p := r.Steps[0].State.plan()
 	w, x := schedRepo(t, p)
-	// Only the gated mode lets the test decide how long a verification takes.
-	if slices.ContainsFunc(r.Steps, func(s modelStep) bool { return s.Action == "replayHandBack" }) {
+	// Only the gated mode lets the test decide how long a verification takes, and
+	// only that one reverts.
+	if slices.ContainsFunc(r.Steps, func(s modelStep) bool { return s.Action == "replayHandBack" || s.Action == "replayRevert" }) {
 		w.verifyMode = "gated"
 	}
-	done := startRunner(t, w, x, p.Width)
+	full := func(o *Options) {
+		if every := fullBefore(r.Steps); every > 0 {
+			o.Full, o.FullEvery = fmt.Sprintf(`p=$(cat '%s' 2>/dev/null) || exit 0; ! test -f "$p/mark.txt"`, x.blamed), every
+		}
+	}
+	done := startRunner(t, w, x, p.Width, full)
 	var over *schedEnd
 
 	observe := func() map[string]string {
@@ -76,7 +84,8 @@ func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 				x.mu.Lock()
 				defer x.mu.Unlock()
 				for _, id := range p.IDs {
-					if want.Status[id] == "running" && !slices.Equal(x.sees[id], want.Sees[id]) {
+					// One that goes back when it ends was compared when it started.
+					if want.Status[id] == "running" && !slices.Contains(want.Late, id) && !slices.Equal(x.sees[id], want.Sees[id]) {
 						return fmt.Sprintf("%s starts from a tree with the work of %v", id, want.Sees[id]),
 							fmt.Sprintf("%s started from a tree with the work of %v", id, x.sees[id])
 					}
@@ -118,11 +127,32 @@ func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 			}
 		case "replayWiden":
 			x.widen(s.Picks["p"], s.Picks["q"])
+		case "replayRefuseWiden":
+			if !x.refusesWidening(s.Picks["p"], s.Picks["q"]) {
+				diff.Expected, diff.Actual = "the mark is refused, because both packages run", "it is stored"
+				finish()
+				return diff
+			}
+		case "replayRevert":
+			before, after := r.Steps[i-1].State, s.State
+			var gone, again []string
+			for _, id := range p.IDs {
+				if before.Status[id] == "integrated" && after.Status[id] != "integrated" {
+					gone = append(gone, id)
+					if id != s.Picks["p"] {
+						again = append(again, id)
+					}
+				}
+			}
+			x.fullTurnsRed(s.Picks["p"], gone, again, after.Late)
+			if !x.end(s.Picks["q"], endOK) {
+				t.Fatalf("%s: %s does not run", r.ID, s.Picks["q"])
+			}
 		case "replayHandBack":
 			x.handBack(s.Picks["p"])
 		case "replayResume":
 			over = nil
-			done = startRunner(t, w, x, p.Width)
+			done = startRunner(t, w, x, p.Width, full)
 		default:
 			t.Fatalf("%s: unknown action %q", r.ID, s.Action)
 		}
@@ -130,9 +160,27 @@ func replayModelRun(t *testing.T, r modelRun, wait time.Duration) *replayDiff {
 			finish()
 			return diff
 		}
+		_ = os.Remove(x.blamed) // the work that is done again is good
 	}
 	finish()
 	return nil
+}
+
+// fullBefore is the --full-every with which --full runs for the first time at
+// the step that reverts: every integration with changes counts. 0: none does.
+func fullBefore(steps []modelStep) int {
+	every := 1
+	for i, s := range steps {
+		if s.Action == "replayRevert" {
+			return every
+		}
+		if i > 0 && slices.ContainsFunc(slices.Sorted(maps.Keys(s.State.Status)), func(id string) bool {
+			return s.State.Status[id] == "integrated" && steps[i-1].State.Status[id] != "integrated" && !slices.Contains(s.State.Empty, id)
+		}) {
+			every++
+		}
+	}
+	return 0
 }
 
 // TestSchedulerReplay ties the checked model to the code: every run in
@@ -163,6 +211,7 @@ func TestSchedulerReplay(t *testing.T) {
 			"handBackStale":    "verifies a package that was handed back in its old tree",
 			"forgetRunning":    "integrates a package that was widened while it ran as if nothing had been asked",
 			"sleepOnMark":      "leaves a package that was handed back waiting for a job to end",
+			"keepDependents":   "keeps what was built on work that a red --full reverted",
 		} {
 			t.Run(id, func(t *testing.T) {
 				if replayModelRun(t, loadModelRuns(t, id)[0], 5*time.Second) == nil {

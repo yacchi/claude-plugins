@@ -32,8 +32,14 @@ func (r *runner) refresh(pid, head string) (bool, string) {
 		r.setRefresh(pid, refreshState{fresh: true})
 		return true, ""
 	}
-	baseline, _ := isolate.ReadBaseline(path)
-	if baseline == "" || baseline == head {
+	baseline, ok := isolate.ReadBaseline(path)
+	if !ok {
+		// Not even its HEAD can be read, so nobody can say what it starts from.
+		r.need(pid, "dispatch-error", fmt.Sprintf("the worktree %s is damaged: git cannot read its HEAD; save what you need from it, remove it with "+
+			"agent-exec isolate remove --force --task %s, then agent-exec wave mark --state %s --pkg %s --status pending", path, r.task(pid), r.statePath, pid))
+		return false, ""
+	}
+	if baseline == head {
 		r.setRefresh(pid, refreshState{})
 		return true, ""
 	}
@@ -334,10 +340,17 @@ func resumeGateSameTree(a, b string) bool {
 }
 
 // dispatchOnce is prepare + dispatch with the one unavailable retry; status
-// "_stop" means the executor pool is exhausted (reason in "reason").
+// "_stop" means the executor pool is exhausted (reason in "reason"),
+// "_taken-back" that the package is no longer this job's.
 func (r *runner) dispatchOnce(pid string, promptFiles []string, noResume bool) (string, map[string]any) {
 	pkg := r.pkg(pid)
 	trace.Lock(&r.intLock, "wave integration", trace.Attrs{Pkg: pid})
+	if r.pkgState(pid).Status != r.jobStatus(pid) {
+		// A mark or a revert came while this waited for the lock: what the
+		// worker would start from is not what the package was chosen with.
+		r.intLock.Unlock()
+		return "", map[string]any{"status": "_taken-back"}
+	}
 	r.cleanIntegration("pre-dispatch")
 	token, err := r.exec.Prepare(promptFiles, pkg.Cls, r.intPath, r.isolateMode(), r.task(pid), r.opts.RunID)
 	r.intLock.Unlock()

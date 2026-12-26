@@ -167,7 +167,7 @@ func TestNeeds(t *testing.T) {
 	if st.Packages["a"].Status != "needs" || len(st.Needs) != 3 || st.Needs[2].ID != nil {
 		t.Fatalf("needs: %+v", st.Needs)
 	}
-	if err := s.ClearNeed("a"); err != nil {
+	if err := s.Update(func(st *State) error { st.DropNeeds("a"); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	st = s.Snapshot()
@@ -189,7 +189,7 @@ func TestIntegrationWaveStopped(t *testing.T) {
 	if err := s.SetIntegration(Integration{Path: &path, Base: &base}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetWave(4); err != nil {
+	if err := s.Update(func(st *State) error { st.Wave = 4; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MarkStopped("because"); err != nil {
@@ -246,7 +246,7 @@ func TestUnknownFieldsSurviveARewrite(t *testing.T) {
 	if err := os.WriteFile(s.Path, []byte(input), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetWave(2); err != nil {
+	if err := s.Update(func(st *State) error { st.Wave = 2; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(s.Path)

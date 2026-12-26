@@ -2,6 +2,7 @@ package approvals
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strconv"
 
@@ -15,14 +16,32 @@ import (
 // AwaitPackage is `wave mark --await`: a package whose interactive session
 // stopped on a dialog (or timed out) goes back to the runner, which then
 // waits for that same session's result. The session is looked up in the
-// herdr registry, then Orca's, without asking the host. It returns 0, or 2
-// and why it cannot.
+// herdr registry, then Orca's, without asking the host. It returns 0, 2 and why
+// it cannot, or 3 when the state cannot be read or written.
 func AwaitPackage(statePath, pkg string) (int, string) {
 	store, err := state.Open(statePath)
 	if err != nil {
 		return 2, err.Error()
 	}
-	st := store.Snapshot()
+	refused := ""
+	err = store.Update(func(st *state.State) error {
+		if refused = notAwaitable(st, statePath, pkg); refused != "" {
+			return errors.New(refused)
+		}
+		st.DropNeeds(pkg)
+		return store.Put(st, pkg, "implementing", "await-orca", (*state.Package).HandBack)
+	})
+	switch {
+	case refused != "":
+		return 2, refused
+	case err != nil:
+		return 3, err.Error()
+	}
+	return 0, ""
+}
+
+// notAwaitable is why no session of pkg can be waited for, "" when one can.
+func notAwaitable(st *state.State, statePath, pkg string) string {
 	entry := st.Packages[pkg]
 	var need *state.Need
 	for i := range st.Needs {
@@ -44,7 +63,7 @@ func AwaitPackage(statePath, pkg string) (int, string) {
 		}
 	}
 	if entry == nil || entry.Status != "needs" || !isHostNeed {
-		return 2, "--await requires an Orca stalled/timeout need"
+		return "--await requires an Orca stalled/timeout need"
 	}
 	stateDir := stateDirOf(statePath)
 	var s *host.Session
@@ -57,15 +76,9 @@ func AwaitPackage(statePath, pkg string) (int, string) {
 		}
 	}
 	if s == nil || s.Terminal == "" || s.Worktree == "" || !isDir(s.Worktree) {
-		return 2, "no live Orca session for " + pkg
+		return "no live Orca session for " + pkg
 	}
-	if err := store.ClearNeed(pkg); err != nil {
-		return 2, err.Error()
-	}
-	if err := store.SetStatus(pkg, "implementing", "await-orca", nil); err != nil {
-		return 2, err.Error()
-	}
-	return 0, ""
+	return ""
 }
 
 func isDir(p string) bool {

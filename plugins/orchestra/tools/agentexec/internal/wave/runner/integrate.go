@@ -267,16 +267,8 @@ func (r *runner) recordGreen(sha string) {
 	}
 	b, err := fsutil.MarshalJSON(map[string]any{"sha": sha, "at": r.clock()})
 	if err == nil {
-		_ = writeFileAtomic(r.greenFile(), append(b, '\n'))
+		_ = fsutil.AtomicWriteFile(r.greenFile(), append(b, '\n'), 0o644)
 	}
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // greenTree checks the green SHA out in a separate worktree (created once,
@@ -580,16 +572,28 @@ func (r *runner) fullBisect() []string {
 		}
 		return nil
 	}
-	var reset []string
+	var reset, reverted []string
 	for _, rv := range res.Reverted {
-		if pid, ok := byTask[rv.Task]; ok && r.postFullRevert(pid, rv.Excerpt) {
+		pid, ok := byTask[rv.Task]
+		if !ok {
+			continue
+		}
+		reverted = append(reverted, pid)
+		if r.postFullRevert(pid, rv.Excerpt) {
 			reset = append(reset, pid)
 		}
 	}
-	if res.Verify.Status == "pass" {
-		r.fullGreen()
-	} else {
+	changed := r.takeBackBuiltOn(reverted)
+	switch {
+	case res.Verify.Status != "pass":
 		r.stop("full verification red")
+	case changed:
+		// Nothing has verified the tree without those too.
+		r.mu.Lock()
+		r.integratedSinceFull = max(r.integratedSinceFull, 1)
+		r.mu.Unlock()
+	default:
+		r.fullGreen()
 	}
 	return reset
 }

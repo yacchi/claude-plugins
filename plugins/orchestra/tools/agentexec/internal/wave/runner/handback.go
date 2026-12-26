@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
@@ -30,7 +33,6 @@ var markPoll = time.Second
 // package.
 type jobState struct {
 	owned  []string // files_owned when it was chosen
-	widens int      // how many of them a widening added
 	status string   // the status this runner last gave it, or chose it at
 }
 
@@ -95,8 +97,7 @@ func (r *runner) lookAt(running map[int]string) (look, bool) {
 		l.status[id], l.view[id] = ps.Status, ps.Status
 		switch {
 		case busy[id]:
-			// Not started yet in its goroutine, or marked while it runs: it
-			// keeps its files until its job has ended.
+			// Marked while it runs: it keeps its files until its job has ended.
 			if ps.Status == "pending" {
 				l.view[id] = "implementing"
 			}
@@ -201,12 +202,84 @@ func (r *runner) pause() {
 
 // --- a job and the marks made while it runs ----------------------------------------------
 
-// beginJob records what pid is chosen with.
-func (r *runner) beginJob(pid, status string) {
-	p := r.pkg(pid)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.jobs[pid] = jobState{owned: slices.Clone(p.FilesOwned), widens: len(r.overrides[pid]), status: status}
+// errMarked aborts a choice that a widening made since the look has outdated.
+var errMarked = errors.New("marked since the look")
+
+// choose records in the state that a job has each of ids in hand, and returns
+// those it is so for. It is one change of the state, and it leaves out what a
+// mark moved since the look l. A mark therefore comes either before the choice,
+// which then does not happen, or after it, and then sees the package run. A
+// widening outdates all of it: the path may belong to any of ids. false: the
+// state cannot be used and the run ends.
+func (r *runner) choose(ids []string, l look) ([]string, bool) {
+	var chosen []string
+	self := os.Getpid()
+	err := r.store.Update(func(st *state.State) error {
+		// Inside the lock, because a mark stores its globs inside it too.
+		more, err := state.ReadOverrides(r.statePath)
+		if err != nil {
+			return err
+		}
+		for id, globs := range more {
+			if len(globs) != r.looked.widens[id] {
+				return errMarked
+			}
+		}
+		for _, id := range ids {
+			if st.Pkg(id).Status == l.status[id] {
+				chosen = append(chosen, id)
+			}
+		}
+		if len(chosen) == 0 {
+			return errMarked
+		}
+		st.Wave = l.wave + 1
+		st.Emit("wave-start", map[string]any{"detail": strings.Join(chosen, ",")})
+		for _, id := range chosen {
+			if l.phase[id] == phaseImplement {
+				if err := r.store.Put(st, id, "implementing", "", nil); err != nil {
+					return err
+				}
+			}
+			st.Pkg(id).Job = &self
+		}
+		return nil
+	})
+	if errors.Is(err, errMarked) {
+		return nil, true
+	}
+	if err != nil {
+		r.fail(err)
+		return nil, false
+	}
+	for _, id := range chosen {
+		status := l.status[id]
+		if l.phase[id] == phaseImplement {
+			status = "implementing"
+		}
+		p := r.pkg(id)
+		r.mu.Lock()
+		r.jobs[id] = jobState{owned: slices.Clone(p.FilesOwned), status: status}
+		r.mu.Unlock()
+	}
+	return chosen, true
+}
+
+// endJob takes pid out of this run's hands, where a mark kept its status from
+// saying so. A ready package stays in hand until its work is integrated.
+func (r *runner) endJob(pid string) {
+	over := func(p *state.Package) bool { return p != nil && p.Job != nil && *p.Job > 0 && p.Status != "ready" }
+	st, ok := r.load()
+	if !ok || !over(st.Packages[pid]) {
+		return
+	}
+	if err := r.store.UpdatePackage(pid, func(p *state.Package) {
+		if over(p) {
+			p.HandBack()
+		}
+	}); err != nil {
+		r.fail(err)
+	}
 }
 
 func (r *runner) jobStatus(pid string) string {
@@ -251,22 +324,13 @@ func (r *runner) put(pid, status, detail string, fn func(*state.Package)) {
 	r.setJobStatus(pid, status)
 }
 
-// reWidened sends a package back that was widened between the choice and the
-// first write of its job. Such a mark leaves the status as it was or is
-// overwritten by that write, so only the globs tell; they are stored first.
-func (r *runner) reWidened(pid string) bool {
-	more, err := state.ReadOverrides(r.statePath)
-	if err != nil {
-		r.fail(err)
-		return true
-	}
-	r.mu.Lock()
-	known := r.jobs[pid].widens
-	r.mu.Unlock()
-	if len(more[pid]) == known {
+// takenBack is whether another writer moved pid since the choice: its job does
+// not start then.
+func (r *runner) takenBack(pid string) bool {
+	if r.pkgState(pid).Status == r.jobStatus(pid) {
 		return false
 	}
-	r.move(pid, "pending", "widened before it started", nil)
+	r.emit("mark-kept", pid, map[string]any{"instead_of": "dispatch"})
 	return true
 }
 

@@ -292,7 +292,7 @@ func finalStatus(statePath string, detached bool, snap snapshot) string {
 		return "stopped"
 	}
 	for _, p := range snap.st.Packages {
-		if state.InFlight(p.Status) {
+		if state.InFlight(p.ChosenBy()) {
 			return "crashed"
 		}
 	}

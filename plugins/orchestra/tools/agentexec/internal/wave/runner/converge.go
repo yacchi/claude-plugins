@@ -100,7 +100,7 @@ func (r *runner) saveFixups() {
 		"packages": pkgs,
 	})
 	if err == nil {
-		err = writeFileAtomic(r.fixupsPath(), append(b, '\n'))
+		err = fsutil.AtomicWriteFile(r.fixupsPath(), append(b, '\n'), 0o644)
 	}
 	if err != nil {
 		r.fail(err)
@@ -268,7 +268,7 @@ func (r *runner) owner(path string, integrated []integratedEntry) string {
 	}
 	for i := len(integrated) - 1; i >= 0; i-- {
 		for _, glob := range r.pkg(integrated[i].pid).FilesOwned {
-			if checks.GlobMatch(glob, path) {
+			if plan.Owns(glob, path) {
 				return integrated[i].pid
 			}
 		}

@@ -31,7 +31,10 @@ func widen(store *state.Store, st *state.State, pkg string, globs []string, deta
 			return nil, refuse(2, "--widen %s", err)
 		}
 	}
-	path := filepath.Join(filepath.Dir(absPath(store.Path)), "plan-overrides.json")
+	if root != "" {
+		added = plan.OwnedIn(added, root)
+	}
+	path := state.OverridesPath(store.Path)
 	// Taken before the state's lock, by marks only, and held until a failed
 	// mark has taken its globs back.
 	unlock, err := fsutil.Lock(path+".lock", fsutil.Exclusive, -1)
@@ -60,7 +63,7 @@ func widen(store *state.Store, st *state.State, pkg string, globs []string, deta
 		return nil, err
 	}
 
-	p, planErr := plan.Load(st.Plan)
+	p, planErr := planOf(st)
 	if planErr == nil {
 		widenPlan(p, overrides)
 		// What the next `wave run` checks before it starts.
@@ -70,12 +73,8 @@ func widen(store *state.Store, st *state.State, pkg string, globs []string, deta
 					"Or name the jest config in the same --widen, so that this package changes it.", err)
 			}
 		}
-		fixups, err := loadFixups(filepath.Join(filepath.Dir(path), "fixups.json"))
-		if err != nil {
+		if err := withFixups(p, store.Path); err != nil {
 			return nil, err
-		}
-		for _, f := range fixups.packages {
-			p.Packages = append(p.Packages, f.pkg)
 		}
 		widenPlan(p, overrides)
 	}
@@ -106,24 +105,45 @@ func widen(store *state.Store, st *state.State, pkg string, globs []string, deta
 	return added, err
 }
 
-// ownedInFlight refuses to widen a package in flight onto a path of another
-// one in flight: both already run, so nothing could keep them apart. A package
-// that does not run waits for the owner by itself.
+// planOf is the plan of the wave, without fix-up packages and widenings.
+func planOf(st *state.State) (*plan.Plan, error) {
+	p, err := plan.Load(st.Plan)
+	if err != nil {
+		return nil, err
+	}
+	if root := repoOf(st); root != "" {
+		p.InRepo(root)
+	}
+	return p, nil
+}
+
+// withFixups adds the fix-up packages of the wave at statePath to its plan.
+func withFixups(p *plan.Plan, statePath string) error {
+	fixups, err := loadFixups(filepath.Join(filepath.Dir(absPath(statePath)), "fixups.json"))
+	for _, f := range fixups.packages {
+		p.Packages = append(p.Packages, f.pkg)
+	}
+	return err
+}
+
+// ownedInFlight refuses to widen a package that runs onto a path of another
+// one that runs: nothing could keep them apart any more. In every other case
+// one of the two waits for the other by itself.
 func ownedInFlight(statePath string, st *state.State, p *plan.Plan, planErr error, pkg string, added []string) error {
-	if !stillRuns(statePath, st, pkg) {
+	if !stillRuns(statePath, st.Packages[pkg]) {
 		return nil
 	}
 	for id := range st.Packages {
-		if id == pkg || !stillRuns(statePath, st, id) {
+		if id == pkg || !stillRuns(statePath, st.Packages[id]) {
 			continue
 		}
 		if planErr != nil {
-			return refuse(1, "%s and %s are in flight, and who owns what cannot be read: %s; repair the plan and mark again", pkg, id, planErr)
+			return refuse(1, "%s and %s are running, and who owns what cannot be read: %s; repair the plan and mark again", pkg, id, planErr)
 		}
 		owner, _ := p.Package(id)
 		for _, g := range added {
 			if plan.Overlaps([]string{g}, owner.FilesOwned) {
-				return refuse(1, "%s is in flight and %s, which is also in flight, owns %s; wait until %s is integrated, then widen %s", pkg, id, g, id, pkg)
+				return refuse(1, "%s is running and %s, which is running too, owns %s; wait until %s is integrated, then widen %s", pkg, id, g, id, pkg)
 			}
 		}
 	}

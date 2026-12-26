@@ -39,7 +39,12 @@ func markRepo(t *testing.T, status map[string]string, pkgs ...pkgDef) *waveRepo 
 		if s == "needs" {
 			err = store.AddNeed(id, "escalate", "ESCALATE: unclear")
 		} else {
-			err = store.SetStatus(id, s, "", func(p *state.Package) { p.Tree = &tree })
+			err = store.SetStatus(id, s, "", func(p *state.Package) {
+				p.Tree = &tree
+				if state.InFlight(s) {
+					p.Job = ptr(os.Getpid()) // this process plays the run
+				}
+			})
 		}
 		if err != nil {
 			t.Fatal(err)

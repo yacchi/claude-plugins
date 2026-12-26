@@ -245,26 +245,34 @@ func (s *Store) SetStatus(pkg, status, detail string, fn func(*Package)) error {
 // longer there: another process, a `wave mark`, moved it meanwhile, and what it
 // asked for must not be overwritten.
 func (s *Store) Move(pkg, from, status, detail string, fn func(*Package)) (bool, error) {
-	if !contains(Statuses, status) {
-		return false, fmt.Errorf("unknown status: %q", status)
-	}
 	return moved(s.Update(func(st *State) error {
-		p := st.Pkg(pkg)
-		if from != "" && p.Status != from {
+		if from != "" && st.Pkg(pkg).Status != from {
 			return errMoved
 		}
-		old := p.Status
-		if old != status {
-			p.Since = st.now
-		}
-		p.Status = status
-		p.Detail = detail
-		if fn != nil {
-			fn(p)
-		}
-		s.emitStatus(st, pkg, old, status, detail)
-		return nil
+		return s.Put(st, pkg, status, detail, fn)
 	}))
+}
+
+// Put is SetStatus inside an Update, for a change of several things at once. A
+// status that is not in flight ends the package's job.
+func (s *Store) Put(st *State, pkg, status, detail string, fn func(*Package)) error {
+	if !contains(Statuses, status) {
+		return fmt.Errorf("unknown status: %q", status)
+	}
+	p := st.Pkg(pkg)
+	old := p.Status
+	if old != status {
+		p.Since = st.now
+	}
+	p.Status, p.Detail = status, detail
+	if !InFlight(status) {
+		p.Job = nil
+	}
+	if fn != nil {
+		fn(p)
+	}
+	s.emitStatus(st, pkg, old, status, detail)
+	return nil
 }
 
 func moved(err error) (bool, error) {
@@ -316,31 +324,20 @@ func (s *Store) MoveToNeed(pkg, from, kind, detail string) (bool, error) {
 			st.Emit("need", map[string]any{"detail": detail})
 			return nil
 		}
-		p := st.Pkg(pkg)
-		old := p.Status
-		if old != "needs" {
-			p.Since = st.now
-		}
-		p.Status = "needs"
-		p.Detail = detail
-		s.emitStatus(st, pkg, old, "needs", detail)
-		return nil
+		return s.Put(st, pkg, "needs", detail, nil)
 	}))
 }
 
-// ClearNeed drops every need recorded for pkg ("" = wave-level ones).
-func (s *Store) ClearNeed(pkg string) error {
-	return s.Update(func(st *State) error {
-		kept := make([]Need, 0, len(st.Needs))
-		for _, n := range st.Needs {
-			if (n.ID == nil && pkg == "") || (n.ID != nil && *n.ID == pkg) {
-				continue
-			}
-			kept = append(kept, n)
+// DropNeeds drops every need recorded for pkg ("" = wave-level ones).
+func (s *State) DropNeeds(pkg string) {
+	kept := make([]Need, 0, len(s.Needs))
+	for _, n := range s.Needs {
+		if (n.ID == nil && pkg == "") || (n.ID != nil && *n.ID == pkg) {
+			continue
 		}
-		st.Needs = kept
-		return nil
-	})
+		kept = append(kept, n)
+	}
+	s.Needs = kept
 }
 
 // ClearStopped forgets a previous stop.
@@ -356,11 +353,6 @@ func (s *Store) SetHeld(h *Held) error {
 // SetIntegration replaces the integration record's task/path/base.
 func (s *Store) SetIntegration(in Integration) error {
 	return s.Update(func(st *State) error { st.Integration = in; return nil })
-}
-
-// SetWave sets the wave counter.
-func (s *Store) SetWave(n int) error {
-	return s.Update(func(st *State) error { st.Wave = n; return nil })
 }
 
 // MarkStopped records that the runner stopped, with a stop event.

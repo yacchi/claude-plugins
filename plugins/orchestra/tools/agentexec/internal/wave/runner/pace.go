@@ -171,11 +171,11 @@ func (r *runner) noteIntegrated(n int) {
 	for _, pkg := range r.plan.Packages {
 		ps := st.Packages[pkg.ID]
 		switch {
-		case ps == nil || ps.Status == "pending":
+		case ps == nil || ps.ChosenBy() == "pending":
 			pending++
 		case ps.Status == "integrated":
 			integrated++
-		case plan.InFlight(ps.Status):
+		case plan.InFlight(ps.ChosenBy()):
 			inFlight++
 		}
 	}

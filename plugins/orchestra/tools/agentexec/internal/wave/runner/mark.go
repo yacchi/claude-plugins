@@ -8,6 +8,7 @@ import (
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/approvals"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/config"
+	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/plan"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/state"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/wave/watch"
 )
@@ -65,6 +66,16 @@ func mark(o MarkOptions) (map[string]any, error) {
 			return nil
 		})
 		return map[string]any{"environment_cleared": true}, err
+	}
+	named := o.Recheck
+	if named == nil {
+		named = []string{o.Pkg}
+		if o.Await != "" {
+			named[0] = o.Await
+		}
+	}
+	if err := inPlan(o.State, &st, named); err != nil {
+		return nil, err
 	}
 	if o.Await != "" {
 		if code, msg := approvals.AwaitPackage(o.State, o.Await); code != 0 {
@@ -130,6 +141,25 @@ func unknownPackage(id string) error {
 	return refuse(2, "unknown package: %s", id)
 }
 
+// inPlan refuses a package that the plan and its fix-ups no longer have: no run
+// would ever take it up. A plan that cannot be read refuses nothing here; it
+// keeps the next run from starting, which says why.
+func inPlan(statePath string, st *state.State, ids []string) error {
+	p, err := plan.Load(st.Plan)
+	if err != nil {
+		return nil
+	}
+	if err := withFixups(p, statePath); err != nil {
+		return refuse(3, "%s", err)
+	}
+	for _, id := range ids {
+		if _, ok := p.Package(id); !ok && st.Packages[id] != nil {
+			return refuse(2, "%s is no longer in the plan %s, so no run would take it up; put it back into the plan first", id, st.Plan)
+		}
+	}
+	return nil
+}
+
 // mayHandBack refuses a package the state does not know, and one whose work is
 // integrated: run again, it would get a second integration commit, and what
 // already built on the first one would not be looked at again.
@@ -165,36 +195,34 @@ func updateMarked(store *state.Store, fn func(*state.State) error) error {
 // state, so that nobody reads it in needs without a need.
 func handBack(statePath string, st *state.State, id, status, detail string) {
 	p := st.Packages[id]
-	event := map[string]any{"pkg": id, "from": p.Status, "to": status, "detail": detail}
-	if stillRuns(statePath, st, id) {
-		event["in_flight"] = true
-	}
+	// A mark does not end a worker: its package stays in the run's hands until
+	// the job is over. One that is ready has none any more.
+	job := p.Job
+	kept := p.Status != "ready" && stillRuns(statePath, p)
+	st.Emit("status", map[string]any{"pkg": id, "from": p.Status, "to": status, "detail": detail})
 	if p.Status != status {
 		p.Since = st.Now()
 	}
 	p.Status, p.Detail = status, detail
-	st.Needs = slices.DeleteFunc(st.Needs, func(n state.Need) bool { return n.ID != nil && *n.ID == id })
-	st.Emit("status", event)
+	if p.HandBack(); kept {
+		p.Job = job
+	}
+	st.DropNeeds(id)
 }
 
-// stillRuns says whether a package is in flight. A mark changes the status of
-// a package that runs, but does not end its worker: until the runner writes a
-// status again, the event of that mark says so. A runner known to be gone has
-// no workers.
-func stillRuns(statePath string, st *state.State, id string) bool {
-	p := st.Packages[id]
-	if p == nil || state.InFlight(p.Status) {
-		return p != nil
-	}
-	if rec, ok := watch.ReadRecord(statePath); ok && !rec.Alive(statePath) {
+// stillRuns is what the model calls busy: from the choice until the work is
+// integrated or the package is given back. A package that was handed back and
+// waits does not run, whatever its status says, and neither does anything of a
+// runner that is gone.
+func stillRuns(statePath string, p *state.Package) bool {
+	if p == nil || !p.Runs() {
 		return false
 	}
-	for _, e := range slices.Backward(state.ReadEvents(statePath, -1)) {
-		if e["event"] == "status" && e["pkg"] == id {
-			return e["in_flight"] == true
-		}
+	if p.Job == nil { // written by a version that did not name the run
+		rec, ok := watch.ReadRecord(statePath)
+		return !ok || rec.Alive(statePath)
 	}
-	return false
+	return true
 }
 
 // configOrDefaults is the current config, or the defaults when it cannot

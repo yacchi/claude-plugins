@@ -2,7 +2,6 @@ package runner
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/host"
 	"github.com/yacchi/claude-plugins/plugins/orchestra/tools/agentexec/internal/trace"
@@ -82,6 +81,7 @@ func (p *pool) submit(r *runner, j job) int {
 			}
 			p.done <- id
 		}()
+		defer r.endJob(j.pid)
 		r.runPackage(j.pid, j.phase, j.note)
 	}()
 	return id
@@ -151,17 +151,21 @@ func (r *runner) schedule(p *pool, running map[int]string) (progressed, halted b
 		return l.ready, false
 	}
 
+	// From here on a mark sees that these packages run.
+	if selected, ok = r.choose(selected, l); !ok {
+		return false, true
+	}
+	if len(selected) == 0 {
+		return true, false // marked since the look: look again
+	}
 	r.mu.Lock()
 	r.waves++
 	r.mu.Unlock()
-	_ = r.store.SetWave(l.wave + 1)
-	r.event("wave-start", "", strings.Join(selected, ","))
 	var jobs []job
 	trace.Lock(&r.intLock, "wave integration", trace.Attrs{})
 	head := r.intHead()
 	for _, pid := range selected {
 		phase := l.phase[pid]
-		r.beginJob(pid, l.status[pid])
 		// The session of an awaited package still works in its tree, which is
 		// moved when it has answered (runPackage).
 		note := ""

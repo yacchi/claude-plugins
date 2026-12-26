@@ -183,7 +183,7 @@ func modelEvents(r modelRun) (plan schedPlan, events []schedEvent) {
 				return plan, events
 			}
 			plan = s.State.plan()
-		case "replayHandBack", "replayResume":
+		case "replayHandBack", "replayResume", "replayRevert":
 			return plan, events
 		}
 		for _, id := range plan.IDs {

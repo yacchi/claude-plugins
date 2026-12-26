@@ -209,15 +209,16 @@ func (r *runner) init() error {
 	if err != nil {
 		return err
 	}
-	r.plan = p
-	if err := r.applyOverrides(); err != nil {
-		return err
-	}
 	root, ok := gitRepoRoot(r.opts.Repo)
 	if !ok {
 		return fmt.Errorf("not a git repository: %s", r.opts.Repo)
 	}
 	r.root = root
+	p.InRepo(root)
+	r.plan = p
+	if err := r.applyOverrides(); err != nil {
+		return err
+	}
 	if err := plan.CheckTsJest(r.plan, r.root, false); err != nil {
 		return err
 	}
@@ -300,9 +301,17 @@ func (r *runner) init() error {
 		sl.SetStartLock(&r.intLock)
 	}
 
-	// Packages a crashed run left mid-flight.
-	st, err := r.store.Load()
-	if err != nil {
+	// Packages a crashed run left mid-flight. Nothing is in this run's hands yet.
+	var st state.State
+	if err := r.store.Update(func(now *state.State) error {
+		for _, ps := range now.Packages {
+			if ps.Status != "ready" {
+				ps.HandBack()
+			}
+		}
+		st = *now
+		return nil
+	}); err != nil {
 		return err
 	}
 	for _, pkg := range r.plan.Packages {
@@ -317,7 +326,7 @@ func (r *runner) init() error {
 		if files, ok := r.treeFiles(pkg.ID); ok && len(files) > 0 {
 			status, detail = "verifying", "resumed with changes"
 		}
-		if _, err := r.store.Move(pkg.ID, ps.Status, status, detail, nil); err != nil {
+		if _, err := r.store.Move(pkg.ID, ps.Status, status, detail, (*state.Package).HandBack); err != nil {
 			return err
 		}
 	}
