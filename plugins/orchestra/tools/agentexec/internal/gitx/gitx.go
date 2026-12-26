@@ -305,3 +305,19 @@ func GitDir(worktree string) (string, error) {
 	}
 	return filepath.FromSlash(dir), nil
 }
+
+// Paths runs a git command that lists paths and returns them as they are on
+// disk. Without -z git quotes names that are not plain ASCII.
+func Paths(dir string, args ...string) ([]string, error) {
+	out, err := Run(dir, append([]string{args[0], "-z"}, args[1:]...)...)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}

@@ -136,15 +136,11 @@ func (e *Executor) warmUsable(r warmRecord, repo, baseRev string, paths []string
 	if r.str("base_rev") == baseRev {
 		return true
 	}
-	out, err := gitx.Run(repo, "diff", "--name-only", fmt.Sprint(r["base_rev"]), baseRev)
+	changed, err := gitx.Paths(repo, "diff", "--name-only", fmt.Sprint(r["base_rev"]), baseRev)
 	if err != nil {
 		return false
 	}
-	for _, c := range strings.Split(out, "\n") {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
-		}
+	for _, c := range changed {
 		for _, f := range paths {
 			if c == f || strings.HasPrefix(c, strings.TrimRight(f, "/")+"/") {
 				return false

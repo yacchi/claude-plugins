@@ -163,7 +163,7 @@ func Run(o Options) Result {
 // bookkeeping under .orchestra/. Sorted, without duplicates.
 func changedPaths(diff isolate.DiffResult) ([]string, error) {
 	args := append([]string{"diff", "--no-renames", "--name-only", diff.Baseline}, isolate.CurrentFilter().Pathspec()...)
-	out, err := gitx.Run(diff.Path, args...)
+	changed, err := gitx.Paths(diff.Path, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,11 +171,8 @@ func changedPaths(diff isolate.DiffResult) ([]string, error) {
 	for _, p := range diff.Files {
 		set[p] = true
 	}
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) != "" {
-			set[line] = true
-		}
+	for _, p := range changed {
+		set[p] = true
 	}
 	var paths []string
 	for p := range set {

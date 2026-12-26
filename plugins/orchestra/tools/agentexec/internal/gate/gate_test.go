@@ -183,6 +183,20 @@ func TestRenameOutOfOwnedDirectoryIsReported(t *testing.T) {
 	}
 }
 
+// git quotes such names unless it is asked for them as they are.
+func TestOwnedFileWithAnUnusualNameIsOwned(t *testing.T) {
+	tree, o := setup(t, map[string]string{"a/日本語.md": "x\n", `a/with "quotes".md`: "x\n"})
+	for _, name := range []string{"日本語.md", `with "quotes".md`} {
+		if err := os.WriteFile(filepath.Join(tree, "a", name), []byte("y\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.Owned = []string{"a/日本語.md", `a/with "quotes".md`}
+	if r := Run(o); r.Status != "pass" {
+		t.Fatalf("both files are owned: %+v", r)
+	}
+}
+
 func TestNoCommandRunsAfterOwnershipOrFrozenFinding(t *testing.T) {
 	cases := []struct {
 		name   string

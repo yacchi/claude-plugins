@@ -90,17 +90,6 @@ func splitFilesFlag(s string) []string {
 	return out
 }
 
-func nonBlankLines(s string) []string {
-	var out []string
-	for _, l := range strings.Split(s, "\n") {
-		l = strings.TrimSuffix(l, "\r")
-		if strings.TrimSpace(l) != "" {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
 var checkExit = map[string]int{"pass": 0, "no-checks": 0, "fail": 1, "error": 3, "preexisting": 4}
 
 func runCheck(w io.Writer, o *checkOpts) error {
@@ -144,13 +133,13 @@ func runCheck(w io.Writer, o *checkOpts) error {
 		files = diff.Files
 	default:
 		set := map[string]bool{}
-		if out, err := gitx.Run(tree, "diff", "--name-only", since); err == nil {
-			for _, f := range nonBlankLines(out) {
+		if paths, err := gitx.Paths(tree, "diff", "--name-only", since); err == nil {
+			for _, f := range paths {
 				set[f] = true
 			}
 		}
-		if out, err := gitx.Run(tree, "ls-files", "--others", "--exclude-standard"); err == nil {
-			for _, f := range nonBlankLines(out) {
+		if paths, err := gitx.Paths(tree, "ls-files", "--others", "--exclude-standard"); err == nil {
+			for _, f := range paths {
 				set[f] = true
 			}
 		}

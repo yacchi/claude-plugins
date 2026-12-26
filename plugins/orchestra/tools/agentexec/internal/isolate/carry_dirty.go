@@ -22,15 +22,6 @@ const gitlinkMode = "160000"
 // carryNamesShown bounds the paths that a carry note names.
 const carryNamesShown = 5
 
-// zPaths runs a git command that lists paths with -z and returns them.
-func zPaths(dir string, args ...string) ([]string, error) {
-	out, err := gitx.Run(dir, args...)
-	if err != nil {
-		return nil, err
-	}
-	return splitZ(out), nil
-}
-
 // splitZ is the non-empty entries of a NUL-separated git listing.
 func splitZ(out string) []string {
 	return slices.DeleteFunc(strings.Split(out, "\x00"), func(p string) bool { return p == "" })
@@ -67,7 +58,7 @@ func trackedChanges(root string, spec []string) ([]trackedChange, error) {
 // without the excluded paths, and apart from them the nested repositories
 // ("dir/"), whose files belong to another repository.
 func untrackedFiles(root string) (files, nested []string, err error) {
-	list, err := zPaths(root, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, CurrentFilter().Pathspec()...)...)
+	list, err := gitx.Paths(root, append([]string{"ls-files", "--others", "--exclude-standard"}, CurrentFilter().Pathspec()...)...)
 	for _, rel := range list {
 		if strings.HasSuffix(rel, "/") {
 			nested = append(nested, rel)

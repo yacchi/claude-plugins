@@ -148,10 +148,10 @@ func excludedFiles(wt, baseline string, f ChangeFilter) (int, []string) {
 	}
 	var paths []string
 	for _, args := range [][]string{
-		append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, spec...),
-		append([]string{"diff", "--name-only", "--no-renames", "-z", baseline}, spec...),
+		append([]string{"ls-files", "--others", "--exclude-standard"}, spec...),
+		append([]string{"diff", "--name-only", "--no-renames", baseline}, spec...),
 	} {
-		if list, err := zPaths(wt, args...); err == nil {
+		if list, err := gitx.Paths(wt, args...); err == nil {
 			paths = append(paths, list...)
 		}
 	}

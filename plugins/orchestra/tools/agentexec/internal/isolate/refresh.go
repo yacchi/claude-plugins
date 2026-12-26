@@ -35,10 +35,10 @@ type Conflict struct {
 // from git's own reporting (the diff filter, else the raw unmerged index
 // entries).
 func UnmergedConflicts(wt string) []Conflict {
-	names, _ := zPaths(wt, "diff", "--name-only", "--diff-filter=U", "-z")
+	names, _ := gitx.Paths(wt, "diff", "--name-only", "--diff-filter=U")
 	if len(names) == 0 {
 		// One "<mode> <id> <stage>\t<path>" per side of each conflict.
-		list, _ := zPaths(wt, "ls-files", "-u", "-z")
+		list, _ := gitx.Paths(wt, "ls-files", "-u")
 		for _, entry := range list {
 			if _, name, ok := strings.Cut(entry, "\t"); ok && !slices.Contains(names, name) {
 				names = append(names, name)
